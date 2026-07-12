@@ -1,0 +1,39 @@
+# parity_test console capture - 2026-07-06, HEAD 35dd52d
+
+$ .venv/Scripts/python.exe -m tests.parity_test --mode legal-5v5
+  ... 1000/15876 battles run, 0 mismatches so far
+  ... 2000/15876 battles run, 0 mismatches so far
+  ... 3000/15876 battles run, 0 mismatches so far
+  ... 4000/15876 battles run, 0 mismatches so far
+  ... 5000/15876 battles run, 0 mismatches so far
+  ... 6000/15876 battles run, 0 mismatches so far
+  ... 7000/15876 battles run, 0 mismatches so far
+  ... 8000/15876 battles run, 0 mismatches so far
+  ... 9000/15876 battles run, 0 mismatches so far
+  ... 10000/15876 battles run, 0 mismatches so far
+  ... 11000/15876 battles run, 0 mismatches so far
+  ... 12000/15876 battles run, 0 mismatches so far
+  ... 13000/15876 battles run, 0 mismatches so far
+  ... 14000/15876 battles run, 0 mismatches so far
+  ... 15000/15876 battles run, 0 mismatches so far
+
+Mode:                legal-5v5
+Scenario:            legal-5v5 (PKT-003/PKT-004 broad packet: 126 x 126 ordered, mirrors included)
+Battles run:         15876
+Max ticks:           500
+Mismatching battles: 0
+HP comparison:       per-SIDE HP sums, exact float equality (screening returns sums only; per-unit not observable)
+
+PASS - all battles produced identical outcomes across both loops.
+
+$ .venv/Scripts/python.exe -m tests.parity_test --mode random --battles 1000 --seed 12345
+  ... 1000/1000 battles run, 0 mismatches so far
+
+Mode:                random
+Scenario:            random fuzz (PKT-003-legal teams, seed 12345)
+Battles run:         1000
+Max ticks:           500
+Mismatching battles: 0
+HP comparison:       per-SIDE HP sums, exact float equality (screening returns sums only; per-unit not observable)
+
+PASS - all battles produced identical outcomes across both loops.

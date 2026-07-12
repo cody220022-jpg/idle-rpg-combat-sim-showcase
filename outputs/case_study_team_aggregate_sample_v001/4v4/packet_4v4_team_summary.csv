@@ -1,0 +1,127 @@
+team_id,team_index,team_size,modules,roles,role_shell,has_duplicate_modules,is_control_team,normal_legal_team,formation_slots
+4v4_T0001,0,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|Basic DPS,Tank|Tank|Tank|DPS,T3-D1-S0,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0002,1,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|Single-Target Burst DPS,Tank|Tank|Tank|DPS,T3-D1-S0,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0003,2,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|Speed DPS,Tank|Tank|Tank|DPS,T3-D1-S0,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0004,3,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|Basic Support,Tank|Tank|Tank|Support,T3-D0-S1,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0005,4,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|High-ATK Healer,Tank|Tank|Tank|Support,T3-D0-S1,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0006,5,4,Basic Tank|DEF Shield Taunt Tank|HP Shield Tank|Shield/HoT Support,Tank|Tank|Tank|Support,T3-D0-S1,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0007,6,4,Basic Tank|DEF Shield Taunt Tank|Basic DPS|Single-Target Burst DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0008,7,4,Basic Tank|DEF Shield Taunt Tank|Basic DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0009,8,4,Basic Tank|DEF Shield Taunt Tank|Basic DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0010,9,4,Basic Tank|DEF Shield Taunt Tank|Basic DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0011,10,4,Basic Tank|DEF Shield Taunt Tank|Basic DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0012,11,4,Basic Tank|DEF Shield Taunt Tank|Single-Target Burst DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0013,12,4,Basic Tank|DEF Shield Taunt Tank|Single-Target Burst DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0014,13,4,Basic Tank|DEF Shield Taunt Tank|Single-Target Burst DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0015,14,4,Basic Tank|DEF Shield Taunt Tank|Single-Target Burst DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0016,15,4,Basic Tank|DEF Shield Taunt Tank|Speed DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0017,16,4,Basic Tank|DEF Shield Taunt Tank|Speed DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0018,17,4,Basic Tank|DEF Shield Taunt Tank|Speed DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0019,18,4,Basic Tank|DEF Shield Taunt Tank|Basic Support|High-ATK Healer,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0020,19,4,Basic Tank|DEF Shield Taunt Tank|Basic Support|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0021,20,4,Basic Tank|DEF Shield Taunt Tank|High-ATK Healer|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0022,21,4,Basic Tank|HP Shield Tank|Basic DPS|Single-Target Burst DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0023,22,4,Basic Tank|HP Shield Tank|Basic DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0024,23,4,Basic Tank|HP Shield Tank|Basic DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0025,24,4,Basic Tank|HP Shield Tank|Basic DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0026,25,4,Basic Tank|HP Shield Tank|Basic DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0027,26,4,Basic Tank|HP Shield Tank|Single-Target Burst DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0028,27,4,Basic Tank|HP Shield Tank|Single-Target Burst DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0029,28,4,Basic Tank|HP Shield Tank|Single-Target Burst DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0030,29,4,Basic Tank|HP Shield Tank|Single-Target Burst DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0031,30,4,Basic Tank|HP Shield Tank|Speed DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0032,31,4,Basic Tank|HP Shield Tank|Speed DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0033,32,4,Basic Tank|HP Shield Tank|Speed DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0034,33,4,Basic Tank|HP Shield Tank|Basic Support|High-ATK Healer,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0035,34,4,Basic Tank|HP Shield Tank|Basic Support|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0036,35,4,Basic Tank|HP Shield Tank|High-ATK Healer|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0037,36,4,Basic Tank|Basic DPS|Single-Target Burst DPS|Speed DPS,Tank|DPS|DPS|DPS,T1-D3-S0,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0038,37,4,Basic Tank|Basic DPS|Single-Target Burst DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0039,38,4,Basic Tank|Basic DPS|Single-Target Burst DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0040,39,4,Basic Tank|Basic DPS|Single-Target Burst DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0041,40,4,Basic Tank|Basic DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0042,41,4,Basic Tank|Basic DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0043,42,4,Basic Tank|Basic DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0044,43,4,Basic Tank|Basic DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0045,44,4,Basic Tank|Basic DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0046,45,4,Basic Tank|Basic DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0047,46,4,Basic Tank|Single-Target Burst DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0048,47,4,Basic Tank|Single-Target Burst DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0049,48,4,Basic Tank|Single-Target Burst DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0050,49,4,Basic Tank|Single-Target Burst DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0051,50,4,Basic Tank|Single-Target Burst DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0052,51,4,Basic Tank|Single-Target Burst DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0053,52,4,Basic Tank|Speed DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0054,53,4,Basic Tank|Speed DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0055,54,4,Basic Tank|Speed DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0056,55,4,Basic Tank|Basic Support|High-ATK Healer|Shield/HoT Support,Tank|Support|Support|Support,T1-D0-S3,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0057,56,4,DEF Shield Taunt Tank|HP Shield Tank|Basic DPS|Single-Target Burst DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0058,57,4,DEF Shield Taunt Tank|HP Shield Tank|Basic DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0059,58,4,DEF Shield Taunt Tank|HP Shield Tank|Basic DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0060,59,4,DEF Shield Taunt Tank|HP Shield Tank|Basic DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0061,60,4,DEF Shield Taunt Tank|HP Shield Tank|Basic DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0062,61,4,DEF Shield Taunt Tank|HP Shield Tank|Single-Target Burst DPS|Speed DPS,Tank|Tank|DPS|DPS,T2-D2-S0,0,0,1,front:middle|middle:top|back:top|back:bottom
+4v4_T0063,62,4,DEF Shield Taunt Tank|HP Shield Tank|Single-Target Burst DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0064,63,4,DEF Shield Taunt Tank|HP Shield Tank|Single-Target Burst DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0065,64,4,DEF Shield Taunt Tank|HP Shield Tank|Single-Target Burst DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0066,65,4,DEF Shield Taunt Tank|HP Shield Tank|Speed DPS|Basic Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0067,66,4,DEF Shield Taunt Tank|HP Shield Tank|Speed DPS|High-ATK Healer,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0068,67,4,DEF Shield Taunt Tank|HP Shield Tank|Speed DPS|Shield/HoT Support,Tank|Tank|DPS|Support,T2-D1-S1,0,0,1,front:middle|middle:top|back:top|middle:bottom
+4v4_T0069,68,4,DEF Shield Taunt Tank|HP Shield Tank|Basic Support|High-ATK Healer,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0070,69,4,DEF Shield Taunt Tank|HP Shield Tank|Basic Support|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0071,70,4,DEF Shield Taunt Tank|HP Shield Tank|High-ATK Healer|Shield/HoT Support,Tank|Tank|Support|Support,T2-D0-S2,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0072,71,4,DEF Shield Taunt Tank|Basic DPS|Single-Target Burst DPS|Speed DPS,Tank|DPS|DPS|DPS,T1-D3-S0,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0073,72,4,DEF Shield Taunt Tank|Basic DPS|Single-Target Burst DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0074,73,4,DEF Shield Taunt Tank|Basic DPS|Single-Target Burst DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0075,74,4,DEF Shield Taunt Tank|Basic DPS|Single-Target Burst DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0076,75,4,DEF Shield Taunt Tank|Basic DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0077,76,4,DEF Shield Taunt Tank|Basic DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0078,77,4,DEF Shield Taunt Tank|Basic DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0079,78,4,DEF Shield Taunt Tank|Basic DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0080,79,4,DEF Shield Taunt Tank|Basic DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0081,80,4,DEF Shield Taunt Tank|Basic DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0082,81,4,DEF Shield Taunt Tank|Single-Target Burst DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0083,82,4,DEF Shield Taunt Tank|Single-Target Burst DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0084,83,4,DEF Shield Taunt Tank|Single-Target Burst DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0085,84,4,DEF Shield Taunt Tank|Single-Target Burst DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0086,85,4,DEF Shield Taunt Tank|Single-Target Burst DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0087,86,4,DEF Shield Taunt Tank|Single-Target Burst DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0088,87,4,DEF Shield Taunt Tank|Speed DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0089,88,4,DEF Shield Taunt Tank|Speed DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0090,89,4,DEF Shield Taunt Tank|Speed DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0091,90,4,DEF Shield Taunt Tank|Basic Support|High-ATK Healer|Shield/HoT Support,Tank|Support|Support|Support,T1-D0-S3,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0092,91,4,HP Shield Tank|Basic DPS|Single-Target Burst DPS|Speed DPS,Tank|DPS|DPS|DPS,T1-D3-S0,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0093,92,4,HP Shield Tank|Basic DPS|Single-Target Burst DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0094,93,4,HP Shield Tank|Basic DPS|Single-Target Burst DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0095,94,4,HP Shield Tank|Basic DPS|Single-Target Burst DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0096,95,4,HP Shield Tank|Basic DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0097,96,4,HP Shield Tank|Basic DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0098,97,4,HP Shield Tank|Basic DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0099,98,4,HP Shield Tank|Basic DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0100,99,4,HP Shield Tank|Basic DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0101,100,4,HP Shield Tank|Basic DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0102,101,4,HP Shield Tank|Single-Target Burst DPS|Speed DPS|Basic Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0103,102,4,HP Shield Tank|Single-Target Burst DPS|Speed DPS|High-ATK Healer,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0104,103,4,HP Shield Tank|Single-Target Burst DPS|Speed DPS|Shield/HoT Support,Tank|DPS|DPS|Support,T1-D2-S1,0,0,1,front:middle|back:top|back:bottom|middle:top
+4v4_T0105,104,4,HP Shield Tank|Single-Target Burst DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0106,105,4,HP Shield Tank|Single-Target Burst DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0107,106,4,HP Shield Tank|Single-Target Burst DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0108,107,4,HP Shield Tank|Speed DPS|Basic Support|High-ATK Healer,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0109,108,4,HP Shield Tank|Speed DPS|Basic Support|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0110,109,4,HP Shield Tank|Speed DPS|High-ATK Healer|Shield/HoT Support,Tank|DPS|Support|Support,T1-D1-S2,0,0,1,front:middle|back:top|middle:top|middle:bottom
+4v4_T0111,110,4,HP Shield Tank|Basic Support|High-ATK Healer|Shield/HoT Support,Tank|Support|Support|Support,T1-D0-S3,0,0,1,front:middle|middle:top|middle:bottom|back:top
+4v4_T0112,111,4,Basic DPS|Single-Target Burst DPS|Speed DPS|Basic Support,DPS|DPS|DPS|Support,T0-D3-S1,0,0,1,back:top|back:bottom|middle:bottom|middle:top
+4v4_T0113,112,4,Basic DPS|Single-Target Burst DPS|Speed DPS|High-ATK Healer,DPS|DPS|DPS|Support,T0-D3-S1,0,0,1,back:top|back:bottom|middle:bottom|middle:top
+4v4_T0114,113,4,Basic DPS|Single-Target Burst DPS|Speed DPS|Shield/HoT Support,DPS|DPS|DPS|Support,T0-D3-S1,0,0,1,back:top|back:bottom|middle:bottom|middle:top
+4v4_T0115,114,4,Basic DPS|Single-Target Burst DPS|Basic Support|High-ATK Healer,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0116,115,4,Basic DPS|Single-Target Burst DPS|Basic Support|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0117,116,4,Basic DPS|Single-Target Burst DPS|High-ATK Healer|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0118,117,4,Basic DPS|Speed DPS|Basic Support|High-ATK Healer,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0119,118,4,Basic DPS|Speed DPS|Basic Support|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0120,119,4,Basic DPS|Speed DPS|High-ATK Healer|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0121,120,4,Basic DPS|Basic Support|High-ATK Healer|Shield/HoT Support,DPS|Support|Support|Support,T0-D1-S3,0,0,1,back:bottom|middle:top|middle:bottom|back:top
+4v4_T0122,121,4,Single-Target Burst DPS|Speed DPS|Basic Support|High-ATK Healer,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0123,122,4,Single-Target Burst DPS|Speed DPS|Basic Support|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0124,123,4,Single-Target Burst DPS|Speed DPS|High-ATK Healer|Shield/HoT Support,DPS|DPS|Support|Support,T0-D2-S2,0,0,1,back:top|back:bottom|middle:top|middle:bottom
+4v4_T0125,124,4,Single-Target Burst DPS|Basic Support|High-ATK Healer|Shield/HoT Support,DPS|Support|Support|Support,T0-D1-S3,0,0,1,back:bottom|middle:top|middle:bottom|back:top
+4v4_T0126,125,4,Speed DPS|Basic Support|High-ATK Healer|Shield/HoT Support,DPS|Support|Support|Support,T0-D1-S3,0,0,1,back:bottom|middle:top|middle:bottom|back:top
