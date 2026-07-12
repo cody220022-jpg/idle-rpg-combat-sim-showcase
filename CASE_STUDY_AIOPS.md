@@ -3,8 +3,8 @@
 *Portfolio case study — the process behind the simulator described in
 `CASE_STUDY_SIM.md` (the master document; every claim below traces to it, to
 `AGENTS.md`, or to the gate records and evidence folders they cite). Audience:
-implementation, QA/test-automation, and AI-operations roles. Draft pending
-Cody's review.*
+implementation, QA/test-automation, and AI-operations roles. Final —
+approved by Cody, 2026-07-12.*
 
 ## The problem
 

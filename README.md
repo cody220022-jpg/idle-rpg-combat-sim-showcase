@@ -32,7 +32,7 @@ Start here:
 | A failed architecture was refused at the gate, documented, then surpassed | [`outputs/compact_multiprocessing_failure_summary_v001.md`](outputs/compact_multiprocessing_failure_summary_v001.md) |
 | The published heatmap/histogram come from real run data | [`outputs/case_study_screening_evidence_5v5_v001/`](outputs/case_study_screening_evidence_5v5_v001/), [`outputs/case_study_perbattle_evidence_5v5_v001/`](outputs/case_study_perbattle_evidence_5v5_v001/), charts + generator in [`tools/`](tools/) |
 
-**Or run it (Python 3.9+):**
+**Or run it (Python 3.9–3.12):**
 
 ```
 pip install -e .
@@ -40,6 +40,10 @@ python -m codebase.idle_hero_sim.fast_numba_validation     # engine suite (8 tes
 python -m tests.parity_test --mode legal-5v5                # 15,876 matchups, exact equality
 python -m tests.parity_test --mode random --battles 1000 --seed 12345
 ```
+
+The install pins numba/numpy to the exact versions the recorded evidence was
+produced with. The v005 baselines folder includes the 1v1 packet baseline the
+engine suite's test 06 verifies against.
 
 Reproduce the measured speedup (both engines, same 7,056-battle packet — see
 `CASE_STUDY_SIM.md` E2 for the exact recorded commands), regenerate the

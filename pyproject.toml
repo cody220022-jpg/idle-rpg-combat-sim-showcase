@@ -1,16 +1,12 @@
-# Packaging for the Idle Hero balance simulator.
+# Packaging for the Idle Hero balance simulator (PUBLIC MIRROR variant).
 #
-# This file exists for ONE reason: to expose the `ihbsim` console script (the
-# unified launcher in idle_hero_sim/cli.py) as a real command inside the project
-# virtual environment. It does NOT change any simulator code, any output, or any
-# dependency. The existing `PYTHONPATH=codebase python -m idle_hero_sim.<module>`
-# workflow keeps working exactly as before.
+# This file exposes the `ihbsim` console script and — unlike the private
+# repository's copy — DECLARES the runtime dependencies, pinned to the exact
+# versions the recorded evidence was produced with, so a cold clone's
+# `pip install -e .` yields a runnable, evidence-matched environment.
 #
-# Install (one time, into the project venv):
-#   .venv/Scripts/python.exe -m pip install -e . --no-build-isolation --no-deps
-#
-# Uninstall (full revert of the "installed command"):
-#   .venv/Scripts/python.exe -m pip uninstall idle-hero-sim
+# Install (fresh venv, Python 3.9-3.12):
+#   pip install -e .
 
 [build-system]
 requires = ["setuptools>=61", "wheel"]
@@ -20,11 +16,14 @@ build-backend = "setuptools.build_meta"
 name = "idle-hero-sim"
 version = "0.0.0"
 description = "Idle Hero RPG Phase 6 balance simulator with the unified ihbsim launcher."
-requires-python = ">=3.9"
+requires-python = ">=3.9,<3.13"
 
-# Heavy runtime dependencies (numba, numpy, llvmlite) are intentionally NOT
-# declared here. The project venv already pins exact, validated versions, and
-# this packaging must never touch them. Always install with --no-deps.
+# Pinned to the versions every recorded proof in this mirror was produced
+# with (llvmlite resolves automatically as numba's dependency).
+dependencies = [
+    "numba==0.60.0",
+    "numpy==2.0.2",
+]
 
 [project.scripts]
 ihbsim = "idle_hero_sim.cli:main"
