@@ -18,6 +18,7 @@ Start here:
 | [CASE_STUDY_PORTFOLIO.md](CASE_STUDY_PORTFOLIO.md) | The condensed game-design portfolio version (as published) |
 | [AGENTS.md](AGENTS.md) | The agent operating protocol itself (two design sections redacted — see below) |
 | [AGENT_LOG.md](AGENT_LOG.md) | The full task-by-task agent record: goals, commands, findings, verdicts, corrections |
+| [RUNNING.md](RUNNING.md) | The `ihbsim` CLI cheat-sheet — generate fresh packets and CSVs yourself |
 
 ## Check the claims yourself
 
@@ -43,13 +44,18 @@ python -m tests.parity_test --mode random --battles 1000 --seed 12345
 
 The install pins numba/numpy to the exact versions the recorded evidence was
 produced with. The v005 baselines folder includes the 1v1 packet baseline the
-engine suite's test 06 verifies against.
+engine suite's test 06 verifies against. First run pays ~30 seconds of one-time
+compilation; after that runs are near-instant. Success looks like
+`Ran 8 tests ... OK` from the engine suite and `0 mismatches` from parity.
 
 Reproduce the measured speedup (both engines, same 7,056-battle packet — see
 `CASE_STUDY_SIM.md` E2 for the exact recorded commands), regenerate the
 charts (`python tools/case_study_charts.py` after the two data commands in
 E3/E4), or run the full validation set — all eight suites are in
-`codebase/idle_hero_sim/`.
+`codebase/idle_hero_sim/`. To generate fresh results yourself, `RUNNING.md`
+documents the `ihbsim` command — e.g.
+`ihbsim team-aggregate --packet 5v5 --flags --output-dir out` rebuilds the
+dominance-flags table from the current config.
 
 ## What is deliberately NOT here
 
