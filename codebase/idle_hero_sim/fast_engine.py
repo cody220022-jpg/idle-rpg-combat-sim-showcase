@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Optional
@@ -24,6 +24,10 @@ class FastEffect:
     pct: float = 0.0
     value_per_tick: float = 0.0
     taunter: int = -1
+    # EFF-016 storage fields (ruled W7, 2026-07-16): semantics land with the
+    # first cleanse kit.
+    can_be_cleansed: bool = True
+    cleanse_category: str = ""
 
 
 @dataclass(eq=False)
@@ -114,6 +118,13 @@ class FastBattleEngine:
         self.templates = [template for _, template, _, _ in unit_specs]
         self.teams = [team for _, _, team, _ in unit_specs]
         self.positions = [pos for _, _, _, pos in unit_specs]
+        # TGT-015 formation rank (front top=0 .. back bottom=8) for the
+        # LOOP-004 last-resort actor tie-break.
+        _row_rank = {"front": 0, "middle": 1, "back": 2}
+        _lane_rank = {"top": 0, "middle": 1, "bottom": 2}
+        self.formation_rank = [
+            _row_rank[pos.row] * 3 + _lane_rank[pos.lane] for pos in self.positions
+        ]
         self.modules = [template.module for template in self.templates]
         self.roles = [template.role for template in self.templates]
         self.max_hp = [template.hp for template in self.templates]
@@ -150,11 +161,17 @@ class FastBattleEngine:
             self.metrics.overhealing[uid] = 0
             self.metrics.hot_healing[uid] = 0
             self.metrics.shield_created[uid] = 0
-            self.metrics.shield_consumed[uid] = 0
+            self.metrics.damage_absorbed_by_shield[uid] = 0
             self.metrics.shield_expired[uid] = 0
             self.metrics.shield_overwritten[uid] = 0
             self.metrics.shield_remaining_end[uid] = 0
-            self.metrics.damage_prevented[uid] = 0
+            self.metrics.damage_prevented_by_def[uid] = 0
+            self.metrics.targets_selected[uid] = 0
+            self.metrics.default_target_uses[uid] = 0
+            self.metrics.conditional_target_uses[uid] = 0
+            self.metrics.aoe_target_count[uid] = 0
+            self.metrics.invalid_target_attempts[uid] = 0
+            self.metrics.forced_target_uses[uid] = 0
             self.metrics.dot_applications[uid] = 0
             self.metrics.dot_ticks[uid] = 0
             self.metrics.dot_damage[uid] = 0
@@ -171,6 +188,11 @@ class FastBattleEngine:
 
     def living_indexes(self) -> list[int]:
         return [idx for idx, alive in enumerate(self.alive) if alive]
+
+    def current_speed_idx(self, idx: int) -> float:
+        # LOOP-003 read layer (ruled L1, 2026-07-16): single Speed read point;
+        # Speed buffs/debuffs (6.3/6.4) plug in here.
+        return self.base_speed[idx]
 
     def current_atk_idx(self, idx: int) -> float:
         return max(0.0, self.base_atk[idx] * (1.0 + self.atk_pct_mod[idx]))
@@ -228,27 +250,42 @@ class FastBattleEngine:
         return max(atk - defense * 0.5, atk * 0.10)
 
     def choose_actor(self) -> Optional[int]:
+        # LOOP-004 ladder (ruled 2026-07-16): accumulator, current Speed,
+        # (Power Level dormant), Team A before B, formation order last resort
+        # (lower formation rank acts first).
         total_speed = 0.0
         actor = -1
         actor_acc = -1.0e100
         actor_speed = -1.0e100
         actor_team_priority = -1
+        actor_rank = 99
         for idx, is_alive in enumerate(self.alive):
             if not is_alive:
                 continue
-            speed = self.base_speed[idx]
+            speed = self.current_speed_idx(idx)
             acc = self.accumulator[idx] + speed
             self.accumulator[idx] = acc
             total_speed += speed
             team_priority = 1 if self.teams[idx] == "A" else 0
+            rank = self.formation_rank[idx]
             if acc > actor_acc or (
                 acc == actor_acc
-                and (speed > actor_speed or (speed == actor_speed and team_priority > actor_team_priority))
+                and (
+                    speed > actor_speed
+                    or (
+                        speed == actor_speed
+                        and (
+                            team_priority > actor_team_priority
+                            or (team_priority == actor_team_priority and rank < actor_rank)
+                        )
+                    )
+                )
             ):
                 actor = idx
                 actor_acc = acc
                 actor_speed = speed
                 actor_team_priority = team_priority
+                actor_rank = rank
         if actor < 0:
             return None
         self.accumulator[actor] -= total_speed
@@ -272,7 +309,7 @@ class FastBattleEngine:
             self.tick_once()
             remaining -= 1
         for shield in self.shields:
-            self.metrics.inc(self.metrics.shield_remaining_end, self.ids[shield.target], shield.remaining)
+            self.metrics.inc(self.metrics.shield_remaining_end, self.ids[shield.source], shield.remaining)
         return self.metrics
 
     def global_timer_phase(self):
@@ -280,7 +317,9 @@ class FastBattleEngine:
             if effect.created_tick >= self.tick:
                 continue
             if effect.kind == "dot":
-                if self.alive[effect.source] and self.alive[effect.target]:
+                # LOOP-011 (ruled 4a, 2026-07-16): applied effects do not
+                # require a living caster; only the TARGET must be alive.
+                if self.alive[effect.target]:
                     actual = self.apply_damage_multiplier(effect.source, effect.target, DOT_MULT, "dot")
                     source_id = self.ids[effect.source]
                     dot_ticks = self.metrics.dot_ticks
@@ -293,8 +332,8 @@ class FastBattleEngine:
                 if effect.duration <= 0:
                     self.remove_effect(effect)
             elif effect.kind == "hot":
-                if self.alive[effect.source] and self.alive[effect.target]:
-                    self.apply_heal(effect.source, effect.target, effect.value_per_tick, is_hot=True)
+                if self.alive[effect.target]:
+                    self.apply_heal(effect.source, effect.target, self.current_atk_idx(effect.source) * effect.value_per_tick, is_hot=True)
                 if effect not in self.effects:
                     continue
                 effect.duration -= 1
@@ -309,14 +348,14 @@ class FastBattleEngine:
 
         for shield in list(self.shields):
             if shield.created_tick < self.tick and shield.linked_hot_per_tick > 0 and shield.remaining > 0:
-                if self.alive[shield.source] and self.alive[shield.target]:
-                    self.apply_heal(shield.source, shield.target, shield.linked_hot_per_tick, is_hot=True)
+                if self.alive[shield.target]:
+                    self.apply_heal(shield.source, shield.target, self.current_atk_idx(shield.source) * shield.linked_hot_per_tick, is_hot=True)
             if shield.duration is not None and shield.created_tick < self.tick:
                 shield.duration -= 1
                 if shield.duration <= 0:
-                    target_id = self.ids[shield.target]
+                    source_id = self.ids[shield.source]
                     shield_expired = self.metrics.shield_expired
-                    shield_expired[target_id] += shield.remaining
+                    shield_expired[source_id] += shield.remaining
                     try:
                         self.shields.remove(shield)
                     except ValueError:
@@ -331,12 +370,17 @@ class FastBattleEngine:
         for effect in self.effects:
             if effect.target != actor:
                 continue
-            if effect.kind == "cc":
+            if effect.kind == "cc" and cc is None:
                 cc = effect
-                break
-            if effect.kind == "taunt" and taunt is None:
+            elif effect.kind == "taunt" and taunt is None:
                 taunt = effect
+            if cc is not None and taunt is not None:
+                break
         if cc is not None:
+            # SKILL-013 + Cody ruling D (2026-07-17): the affected hero's own
+            # turn occurred, so BOTH control durations tick even though CC
+            # consumes the action. (The scan no longer stops at the CC, or the
+            # taunt would be missed whenever it sits later in the list.)
             cc.duration -= 1
             lost_actions_cc = self.metrics.lost_actions_cc
             cooldown_freezes = self.metrics.cooldown_freezes
@@ -344,18 +388,36 @@ class FastBattleEngine:
             cooldown_freezes[actor_id] += 1
             if cc.duration <= 0:
                 self.remove_effect(cc)
+            if taunt is not None:
+                taunt.duration -= 1
+                if taunt.duration <= 0:
+                    self.remove_effect(taunt)
             return
 
-        if taunt is not None:
+        while taunt is not None:
+            target = taunt.taunter
+            if target < 0 or not self.alive[target]:
+                # Dead-taunter rule (LOOP-008/TGT-003, Cody ruling; ported
+                # from fast_opcode_core per ruling 14a, 2026-07-16): the taunt
+                # is removed and the actor proceeds under normal action rules.
+                self.remove_effect(taunt)
+                taunt = None
+                for effect in self.effects:
+                    if effect.target == actor and effect.kind == "taunt":
+                        taunt = effect
+                        break
+                continue
             taunt.duration -= 1
             cooldown_freezes = self.metrics.cooldown_freezes
             cooldown_freezes[actor_id] += 1
-            target = taunt.taunter
-            if target >= 0 and self.alive[target]:
-                self.basic_attack(actor, target, forced=True)
-                target_id = self.ids[target]
-                caused = self.metrics.taunt_forced_basics_caused
-                caused[target_id] += 1
+            # TGT-017 (ruled 2026-07-18): the forced basic resolves a target via
+            # the FORCED rule, so it is a target selection and a forced-rule use.
+            self.metrics.targets_selected[actor_id] += 1
+            self.metrics.forced_target_uses[actor_id] += 1
+            self.basic_attack(actor, target, forced=True)
+            target_id = self.ids[target]
+            caused = self.metrics.taunt_forced_basics_caused
+            caused[target_id] += 1
             if taunt.duration <= 0:
                 self.remove_effect(taunt)
             return
@@ -366,6 +428,12 @@ class FastBattleEngine:
         skill = self.choose_skill(actor)
         if skill is None:
             targets = self.select_targets(actor, "default")
+            # TGT-017: basic attacks are default-targeting events too.
+            actor_id = self.ids[actor]
+            self.metrics.targets_selected[actor_id] += len(targets)
+            self.metrics.default_target_uses[actor_id] += 1
+            if not targets:
+                self.metrics.invalid_target_attempts[actor_id] += 1
             if targets:
                 self.basic_attack(actor, targets[0], forced=False)
             return
@@ -404,7 +472,17 @@ class FastBattleEngine:
         self.cooldowns[actor][skill.key] = skill.cooldown
 
         base_targets = self.select_targets(actor, skill.target_rule)
+        # TGT-017 targeting metrics (ruled S2, 2026-07-16).
+        self.metrics.targets_selected[actor_id] += len(base_targets)
+        if skill.target_rule == "default":
+            self.metrics.default_target_uses[actor_id] += 1
+        else:
+            self.metrics.conditional_target_uses[actor_id] += 1
+        if not base_targets:
+            self.metrics.invalid_target_attempts[actor_id] += 1
         dmg_targets = self.expand_damage_targets(actor, base_targets, skill.damage_type)
+        if skill.damage_type in ("partial_aoe", "full_aoe"):
+            self.metrics.aoe_target_count[actor_id] += len(dmg_targets)
         for target in dmg_targets:
             self.record_target(actor, target)
             self.apply_damage_multiplier(actor, target, skill.damage_mult, skill.key)
@@ -421,53 +499,58 @@ class FastBattleEngine:
             for target in effect_targets:
                 self.apply_heal(actor, target, self.current_atk_idx(actor) * skill.heal_mult, is_hot=False)
         if skill.hot_total_mult > 0:
-            per_tick = self.current_atk_idx(actor) * skill.hot_total_mult / skill.hot_duration
+            # EFF-013 (ruled D15, 2026-07-16): store the per-tick MULT; the
+            # heal recalculates from the caster's CURRENT ATK at tick time.
+            per_tick = skill.hot_total_mult / skill.hot_duration
             for target in effect_targets:
-                self.add_effect(FastEffect("hot", skill.key, actor, target, skill.hot_duration, self.tick, value_per_tick=per_tick))
+                self.add_effect(FastEffect("hot", f"{self.modules[actor]}|{skill.key}", actor, target, skill.hot_duration, self.tick, value_per_tick=per_tick))
         if skill.shield_kind:
             for target in effect_targets:
                 value = (self.current_def_idx(actor) if skill.shield_kind == "def" else self.max_hp[actor]) * skill.shield_mult
-                linked_hot = self.current_atk_idx(actor) * skill.linked_hot_per_tick_mult if skill.linked_hot_per_tick_mult else 0.0
+                linked_hot = skill.linked_hot_per_tick_mult if skill.linked_hot_per_tick_mult else 0.0
                 linked_stat = "DEF" if skill.def_buff and skill.buff_linked_to_shield else ""
                 linked_pct = BUFF_PCT if linked_stat else 0.0
                 self.apply_shield(actor, target, skill.key, value, skill.shield_duration, linked_hot, linked_stat, linked_pct)
         if skill.applies_dot:
             for target in effect_targets:
                 if self.teams[target] != self.teams[actor] and self.alive[target]:
-                    self.add_effect(FastEffect("dot", skill.key, actor, target, skill.dot_duration, self.tick))
+                    self.add_effect(FastEffect("dot", f"{self.modules[actor]}|{skill.key}", actor, target, skill.dot_duration, self.tick))
                     dot_applications = self.metrics.dot_applications
                     dot_applications[actor_id] += 1
         if skill.def_debuff:
             for target in effect_targets:
                 if self.teams[target] != self.teams[actor] and self.alive[target]:
-                    self.add_effect(FastEffect("debuff", skill.key, actor, target, skill.buff_duration or 5, self.tick, stat="DEF", pct=BUFF_PCT))
+                    self.add_effect(FastEffect("debuff", f"{self.modules[actor]}|{skill.key}", actor, target, skill.buff_duration or 5, self.tick, stat="DEF", pct=BUFF_PCT))
                     debuff_applications = self.metrics.debuff_applications
                     debuff_applications[actor_id] += 1
         if skill.atk_buff:
             for target in effect_targets:
                 if self.teams[target] == self.teams[actor] and self.alive[target]:
-                    self.add_effect(FastEffect("buff", skill.key, actor, target, skill.buff_duration or 5, self.tick, stat="ATK", pct=BUFF_PCT))
+                    self.add_effect(FastEffect("buff", f"{self.modules[actor]}|{skill.key}", actor, target, skill.buff_duration or 5, self.tick, stat="ATK", pct=BUFF_PCT))
                     buff_applications = self.metrics.buff_applications
                     buff_applications[actor_id] += 1
         if skill.def_buff and not skill.buff_linked_to_shield:
             for target in effect_targets:
                 if self.teams[target] == self.teams[actor] and self.alive[target]:
-                    self.add_effect(FastEffect("buff", skill.key, actor, target, skill.buff_duration or 5, self.tick, stat="DEF", pct=BUFF_PCT))
+                    self.add_effect(FastEffect("buff", f"{self.modules[actor]}|{skill.key}", actor, target, skill.buff_duration or 5, self.tick, stat="DEF", pct=BUFF_PCT))
                     buff_applications = self.metrics.buff_applications
                     buff_applications[actor_id] += 1
         if skill.applies_taunt:
             for target in effect_targets:
                 if self.teams[target] != self.teams[actor] and self.alive[target]:
+                    # EFF-001 (ruled 16a): module-scoped taunt identity - same
+                    # skill refreshes; different modules' taunts coexist.
+                    sid = f"{self.modules[actor]}|{skill.key}"
                     for effect in list(self.effects):
-                        if effect.kind == "taunt" and effect.target == target and effect.source_skill_key == skill.key:
+                        if effect.kind == "taunt" and effect.target == target and effect.source_skill_key == sid:
                             self.remove_effect(effect)
-                    self.add_effect(FastEffect("taunt", skill.key, actor, target, skill.taunt_duration, self.tick, taunter=actor))
+                    self.add_effect(FastEffect("taunt", sid, actor, target, skill.taunt_duration, self.tick, taunter=actor))
                     taunt_applications = self.metrics.taunt_applications
                     taunt_applications[actor_id] += 1
         if skill.applies_cc:
             for target in effect_targets:
                 if self.teams[target] != self.teams[actor] and self.alive[target]:
-                    self.add_effect(FastEffect("cc", skill.key, actor, target, skill.cc_duration, self.tick))
+                    self.add_effect(FastEffect("cc", f"{self.modules[actor]}|{skill.key}", actor, target, skill.cc_duration, self.tick))
                     cc_applications = self.metrics.cc_applications
                     cc_applications[actor_id] += 1
 
@@ -482,16 +565,21 @@ class FastBattleEngine:
         linked_buff_stat: str = "",
         linked_buff_pct: float = 0.0,
     ):
+        # DMG-008/MOD-019 (ruled 3a/16a, 2026-07-16): shield identity is the
+        # (module, skill slot) pair - same skill re-cast overwrites its own;
+        # DIFFERENT skills' shields coexist.
+        scoped_key = f"{self.modules[actor]}|{skill_key}"
         for shield in list(self.shields):
-            if shield.target == target and shield.source_skill_key == skill_key:
-                target_id = self.ids[target]
+            if shield.target == target and shield.source_skill_key == scoped_key:
+                # D6: caster-credited (the overwritten shield's caster).
+                source_id = self.ids[shield.source]
                 shield_overwritten = self.metrics.shield_overwritten
-                shield_overwritten[target_id] += shield.remaining
+                shield_overwritten[source_id] += shield.remaining
                 self.shields.remove(shield)
-        self.shields.append(FastShield(skill_key, actor, target, value, value, self.tick, duration, linked_hot, linked_buff_stat, linked_buff_pct))
-        target_id = self.ids[target]
+        self.shields.append(FastShield(scoped_key, actor, target, value, value, self.tick, duration, linked_hot, linked_buff_stat, linked_buff_pct))
+        actor_id = self.ids[actor]
         shield_created = self.metrics.shield_created
-        shield_created[target_id] += value
+        shield_created[actor_id] += value
 
     def apply_heal(self, actor: int, target: int, amount: float, is_hot: bool = False):
         if not self.alive[target]:
@@ -526,10 +614,8 @@ class FastBattleEngine:
             shield.remaining -= consumed
             raw_remaining -= consumed
             shield_hit += consumed
-            shield_consumed = self.metrics.shield_consumed
-            damage_prevented = self.metrics.damage_prevented
-            shield_consumed[target_id] += consumed
-            damage_prevented[target_id] += consumed
+            # D6 (ruled 2026-07-16): caster-credited single absorption column.
+            self.metrics.damage_absorbed_by_shield[self.ids[shield.source]] += consumed
             if shield.remaining <= 1e-9:
                 self.shields.remove(shield)
 
@@ -537,12 +623,15 @@ class FastBattleEngine:
         if raw_remaining > 1e-9:
             if raw_atk is None:
                 raw_atk = self.current_atk_idx(actor)
+            mitigated_overflow = 0.0
             if raw_atk > 1e-9:
                 defense = self.current_def_idx(target)
                 effective_atk = max(raw_atk - defense * 0.5, raw_atk * 0.10)
-                hp_damage = effective_atk * (raw_remaining / raw_atk)
-            hp_damage = min(self.hp[target], hp_damage)
+                mitigated_overflow = effective_atk * (raw_remaining / raw_atk)
+            hp_damage = min(self.hp[target], mitigated_overflow)
             self.hp[target] -= hp_damage
+            # D6: DEF-prevented damage credits the defender.
+            self.metrics.damage_prevented_by_def[target_id] += max(0.0, raw_remaining - mitigated_overflow)
 
         actual_damage = shield_hit + hp_damage
         actor_id = self.ids[actor]
@@ -612,7 +701,7 @@ class FastBattleEngine:
             best = self.best_enemy(actor, lambda idx: self.current_atk_idx(idx), high=True)
             return [] if best is None else [best]
         if rule == "highest_speed_enemy":
-            best = self.best_enemy(actor, lambda idx: self.base_speed[idx], high=True)
+            best = self.best_enemy(actor, self.current_speed_idx, high=True)
             return [] if best is None else [best]
         if rule == "lowest_hp_enemy":
             best = self.best_enemy(actor, self.hp_pct, high=False)

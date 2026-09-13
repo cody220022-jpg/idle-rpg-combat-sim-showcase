@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
-from .config import BUFF_PCT, DOT_MULT, make_template
+from .config import BUFF_PCT, DOT_MULT, MODULE_IDS, make_template
 from .packet_runner import (
     ATTACKER_SIDE,
     BATTLE_FIELDS,
@@ -67,11 +67,14 @@ M_HEALING_DONE = 9
 M_OVERHEALING = 10
 M_HOT_HEALING = 11
 M_SHIELD_CREATED = 12
-M_SHIELD_CONSUMED = 13
+# D6 (ruled 2026-07-16): slot 13 = caster-credited raw shield absorption
+# (replaces the recipient-keyed shield_consumed/damage_prevented pair);
+# slot 17 = defender-credited DEF-prevented damage.
+M_DAMAGE_ABSORBED_BY_SHIELD = 13
 M_SHIELD_EXPIRED = 14
 M_SHIELD_OVERWRITTEN = 15
 M_SHIELD_REMAINING_END = 16
-M_DAMAGE_PREVENTED = 17
+M_DAMAGE_PREVENTED_BY_DEF = 17
 M_DOT_APPLICATIONS = 18
 M_DOT_TICKS = 19
 M_DOT_DAMAGE = 20
@@ -80,7 +83,15 @@ M_DEBUFF_APPLICATIONS = 22
 M_TAUNT_APPLICATIONS = 23
 M_TAUNT_FORCED_BASICS_CAUSED = 24
 M_CC_APPLICATIONS = 25
-METRIC_COUNT = 26
+# TGT-017 targeting metrics (ruled S2, 2026-07-16).
+M_TARGETS_SELECTED = 26
+M_DEFAULT_TARGET_USES = 27
+M_CONDITIONAL_TARGET_USES = 28
+M_AOE_TARGET_COUNT = 29
+M_INVALID_TARGET_ATTEMPTS = 30
+# TGT-017 forced-targeting accounting (Cody ruling 2026-07-18, findings Part 17).
+M_FORCED_TARGET_USES = 31
+METRIC_COUNT = 32
 
 METRIC_FIELD_TO_INDEX = {
     "actions": M_ACTIONS,
@@ -96,11 +107,11 @@ METRIC_FIELD_TO_INDEX = {
     "overhealing": M_OVERHEALING,
     "hot_healing": M_HOT_HEALING,
     "shield_created": M_SHIELD_CREATED,
-    "shield_consumed": M_SHIELD_CONSUMED,
+    "damage_absorbed_by_shield": M_DAMAGE_ABSORBED_BY_SHIELD,
     "shield_expired": M_SHIELD_EXPIRED,
     "shield_overwritten": M_SHIELD_OVERWRITTEN,
     "shield_remaining_end": M_SHIELD_REMAINING_END,
-    "damage_prevented": M_DAMAGE_PREVENTED,
+    "damage_prevented_by_def": M_DAMAGE_PREVENTED_BY_DEF,
     "dot_applications": M_DOT_APPLICATIONS,
     "dot_ticks": M_DOT_TICKS,
     "dot_damage": M_DOT_DAMAGE,
@@ -109,6 +120,12 @@ METRIC_FIELD_TO_INDEX = {
     "taunt_applications": M_TAUNT_APPLICATIONS,
     "taunt_forced_basics_caused": M_TAUNT_FORCED_BASICS_CAUSED,
     "cc_applications": M_CC_APPLICATIONS,
+    "targets_selected": M_TARGETS_SELECTED,
+    "default_target_uses": M_DEFAULT_TARGET_USES,
+    "conditional_target_uses": M_CONDITIONAL_TARGET_USES,
+    "aoe_target_count": M_AOE_TARGET_COUNT,
+    "invalid_target_attempts": M_INVALID_TARGET_ATTEMPTS,
+    "forced_target_uses": M_FORCED_TARGET_USES,
 }
 
 TARGET_RULE_ID = {
@@ -221,9 +238,14 @@ class OpcodeBattle:
             for i, module in enumerate(attacker.modules)
         ]
         self.modules = list(defender.modules + attacker.modules)
+        # MOD-001/MOD-019 (ruled 16a): stable numeric module identity per unit.
+        self.module_id = [MODULE_IDS[m] for m in self.modules]
         self.team = [0] * d_n + [1] * a_n
         self.row = list(defender.row + attacker.row)
         self.lane = list(defender.lane + attacker.lane)
+        # TGT-015 formation rank (front top=0 .. back bottom=8) for the
+        # LOOP-004 last-resort actor tie-break.
+        self.formation_rank = [self.row[i] * 3 + self.lane[i] for i in range(self.n)]
         self.max_hp = list(defender.hp + attacker.hp)
         self.hp = list(defender.hp + attacker.hp)
         self.atk = list(defender.atk + attacker.atk)
@@ -245,6 +267,11 @@ class OpcodeBattle:
         self.deaths = []
         self.dead_taunter_events = []
 
+    def current_speed(self, idx: int) -> float:
+        # LOOP-003 read layer (ruled L1, 2026-07-16): single Speed read point;
+        # Speed buffs/debuffs (6.3/6.4) plug in here.
+        return self.speed[idx]
+
     def current_atk(self, idx: int) -> float:
         value = self.atk[idx] * (1.0 + self.atk_mod[idx])
         return value if value > 0 else 0.0
@@ -258,7 +285,9 @@ class OpcodeBattle:
         return value if value > 0 else 0.0
 
     def add_effect(self, kind: int, key: int, source: int, target: int, duration: int, stat: int = STAT_NONE, pct: float = 0.0, value: float = 0.0, taunter: int = -1):
-        self.effects.append([kind, key, source, target, duration, self.tick, stat, pct, value, taunter])
+        # Indices 10/11 = EFF-016 cleanse storage (ruled W7, 2026-07-16):
+        # cleansable flag + category; semantics land with the first cleanse kit.
+        self.effects.append([kind, key, source, target, duration, self.tick, stat, pct, value, taunter, 1, kind])
         if kind == E_BUFF:
             if stat == STAT_ATK:
                 self.atk_mod[target] += pct
@@ -272,7 +301,10 @@ class OpcodeBattle:
 
     def remove_effect_at(self, pos: int):
         effect = self.effects.pop(pos)
-        kind, _, _, target, _, _, stat, pct, _, _ = effect
+        kind = effect[0]
+        target = effect[3]
+        stat = effect[6]
+        pct = effect[7]
         if kind == E_BUFF:
             if stat == STAT_ATK:
                 self.atk_mod[target] -= pct
@@ -310,30 +342,48 @@ class OpcodeBattle:
                 self.actor_action(actor)
             remaining -= 1
         for shield in self.shields:
-            self.metrics[shield[2]][M_SHIELD_REMAINING_END] += shield[3]
+            self.metrics[shield[1]][M_SHIELD_REMAINING_END] += shield[3]
 
     def choose_actor(self) -> int:
+        # LOOP-004 ladder (ruled 2026-07-16): accumulator, current Speed,
+        # (Power Level dormant), Team A before B, formation order last resort
+        # (lower formation rank acts first).
         total = 0.0
         actor = -1
         actor_acc = -1.0e100
         actor_speed = -1.0e100
         actor_team_priority = -1
+        actor_rank = 99
         alive = self.alive
-        speed = self.speed
         acc = self.acc
+        rank_list = self.formation_rank
         for idx in range(self.n):
             if not alive[idx]:
                 continue
-            spd = speed[idx]
+            spd = self.current_speed(idx)
             value = acc[idx] + spd
             acc[idx] = value
             total += spd
             priority = 1 if self.team[idx] == 0 else 0
-            if value > actor_acc or (value == actor_acc and (spd > actor_speed or (spd == actor_speed and priority > actor_team_priority))):
+            rank = rank_list[idx]
+            if value > actor_acc or (
+                value == actor_acc
+                and (
+                    spd > actor_speed
+                    or (
+                        spd == actor_speed
+                        and (
+                            priority > actor_team_priority
+                            or (priority == actor_team_priority and rank < actor_rank)
+                        )
+                    )
+                )
+            ):
                 actor = idx
                 actor_acc = value
                 actor_speed = spd
                 actor_team_priority = priority
+                actor_rank = rank
         if actor >= 0:
             acc[actor] -= total
         return actor
@@ -347,7 +397,9 @@ class OpcodeBattle:
             source = effect[2]
             target = effect[3]
             if kind == E_DOT:
-                if self.alive[source] and self.alive[target]:
+                # LOOP-011 (ruled 4a, 2026-07-16): applied effects do not
+                # require a living caster; only the TARGET must be alive.
+                if self.alive[target]:
                     actual = self.apply_damage_mult(source, target, DOT_MULT)
                     self.metrics[source][M_DOT_TICKS] += 1
                     self.metrics[source][M_DOT_DAMAGE] += actual
@@ -357,8 +409,8 @@ class OpcodeBattle:
                 if effect[4] <= 0:
                     self.remove_effect_obj(effect)
             elif kind == E_HOT:
-                if self.alive[source] and self.alive[target]:
-                    self.apply_heal(source, target, effect[8], True)
+                if self.alive[target]:
+                    self.apply_heal(source, target, self.current_atk(source) * effect[8], True)
                 if effect not in self.effects:
                     continue
                 effect[4] -= 1
@@ -371,12 +423,12 @@ class OpcodeBattle:
 
         for shield in list(self.shields):
             if shield[5] < self.tick and shield[7] > 0 and shield[3] > 0:
-                if self.alive[shield[1]] and self.alive[shield[2]]:
-                    self.apply_heal(shield[1], shield[2], shield[7], True)
+                if self.alive[shield[2]]:
+                    self.apply_heal(shield[1], shield[2], self.current_atk(shield[1]) * shield[7], True)
             if shield[6] >= 0 and shield[5] < self.tick:
                 shield[6] -= 1
                 if shield[6] <= 0:
-                    self.metrics[shield[2]][M_SHIELD_EXPIRED] += shield[3]
+                    self.metrics[shield[1]][M_SHIELD_EXPIRED] += shield[3]
                     try:
                         self.shields.remove(shield)
                     except ValueError:
@@ -389,17 +441,26 @@ class OpcodeBattle:
         for effect in self.effects:
             if effect[3] != actor:
                 continue
-            if effect[0] == E_CC:
+            if effect[0] == E_CC and cc is None:
                 cc = effect
-                break
-            if effect[0] == E_TAUNT and taunt is None:
+            elif effect[0] == E_TAUNT and taunt is None:
                 taunt = effect
+            if cc is not None and taunt is not None:
+                break
         if cc is not None:
+            # SKILL-013 + Cody ruling D (2026-07-17): the affected hero's own
+            # turn occurred, so BOTH control durations tick even though CC
+            # consumes the action. (The scan no longer stops at the CC, or the
+            # taunt would be missed whenever it sits later in the list.)
             cc[4] -= 1
             self.metrics[actor][M_LOST_CC] += 1
             self.metrics[actor][M_COOLDOWN_FREEZES] += 1
             if cc[4] <= 0:
                 self.remove_effect_obj(cc)
+            if taunt is not None:
+                taunt[4] -= 1
+                if taunt[4] <= 0:
+                    self.remove_effect_obj(taunt)
             return
         while taunt is not None:
             target = taunt[9]
@@ -414,6 +475,10 @@ class OpcodeBattle:
                 continue
             taunt[4] -= 1
             self.metrics[actor][M_COOLDOWN_FREEZES] += 1
+            # TGT-017 (ruled 2026-07-18): the forced basic resolves a target via
+            # the FORCED rule, so it is a target selection and a forced-rule use.
+            self.metrics[actor][M_TARGETS_SELECTED] += 1
+            self.metrics[actor][M_FORCED_TARGET_USES] += 1
             self.basic_attack(actor, target, True)
             self.metrics[target][M_TAUNT_FORCED_BASICS_CAUSED] += 1
             if taunt[4] <= 0:
@@ -426,8 +491,13 @@ class OpcodeBattle:
         slot = self.choose_skill(actor)
         if slot < 0:
             target = self.default_target(actor)
+            # TGT-017: basic attacks are default-targeting events too.
+            self.metrics[actor][M_DEFAULT_TARGET_USES] += 1
             if target >= 0:
+                self.metrics[actor][M_TARGETS_SELECTED] += 1
                 self.basic_attack(actor, target, False)
+            else:
+                self.metrics[actor][M_INVALID_TARGET_ATTEMPTS] += 1
             return
         self.cast_skill(actor, slot)
 
@@ -457,7 +527,17 @@ class OpcodeBattle:
             self.cast_pure_damage_skill(actor, dmg_mult, dmg_type, target_rule)
             return
         base = self.select_targets(actor, target_rule)
+        # TGT-017 targeting metrics (ruled S2, 2026-07-16).
+        self.metrics[actor][M_TARGETS_SELECTED] += len(base)
+        if target_rule == TARGET_DEFAULT:
+            self.metrics[actor][M_DEFAULT_TARGET_USES] += 1
+        else:
+            self.metrics[actor][M_CONDITIONAL_TARGET_USES] += 1
+        if not base:
+            self.metrics[actor][M_INVALID_TARGET_ATTEMPTS] += 1
         dmg_targets = self.expand_damage_targets(actor, base, dmg_type)
+        if dmg_type == DMG_PARTIAL or dmg_type == DMG_FULL:
+            self.metrics[actor][M_AOE_TARGET_COUNT] += len(dmg_targets)
         for target in dmg_targets:
             self.target_counts[actor][target] += 1
             self.apply_damage_mult(actor, target, dmg_mult)
@@ -474,59 +554,75 @@ class OpcodeBattle:
             amount = self.current_atk(actor) * skill[5]
             for target in effects:
                 self.apply_heal(actor, target, amount, False)
+        # EFF-001/DMG-008/MOD-019 (ruled 3a/16a, 2026-07-16): effect and
+        # shield identity is module-scoped - module_id * 3 + skill slot.
+        # `key` (the bare slot) remains for cooldowns and cast metrics only.
+        sid = self.module_id[actor] * 3 + key
         if skill[21] > 0:
-            per_tick = self.current_atk(actor) * skill[21] / skill[22]
+            # EFF-013 (ruled D15, 2026-07-16): store the per-tick MULT; the
+            # heal recalculates from the caster's CURRENT ATK at tick time.
+            per_tick = skill[21] / skill[22]
             for target in effects:
-                self.add_effect(E_HOT, key, actor, target, skill[22], value=per_tick)
+                self.add_effect(E_HOT, sid, actor, target, skill[22], value=per_tick)
         if skill[6]:
             for target in effects:
                 value = (self.current_def(actor) if skill[6] == SHIELD_DEF else self.max_hp[actor]) * skill[7]
-                linked_hot = self.current_atk(actor) * skill[20] if skill[20] else 0.0
+                linked_hot = skill[20] if skill[20] else 0.0
                 linked_def = BUFF_PCT if skill[16] and skill[19] else 0.0
-                self.apply_shield(actor, target, key, value, skill[8], linked_hot, linked_def)
+                self.apply_shield(actor, target, sid, value, skill[8], linked_hot, linked_def)
         if skill[9]:
             for target in effects:
                 if self.team[target] != self.team[actor] and self.alive[target]:
-                    self.add_effect(E_DOT, key, actor, target, skill[10])
+                    self.add_effect(E_DOT, sid, actor, target, skill[10])
                     self.metrics[actor][M_DOT_APPLICATIONS] += 1
         if skill[17]:
             for target in effects:
                 if self.team[target] != self.team[actor] and self.alive[target]:
-                    self.add_effect(E_DEBUFF, key, actor, target, skill[18], stat=STAT_DEF, pct=BUFF_PCT)
+                    self.add_effect(E_DEBUFF, sid, actor, target, skill[18], stat=STAT_DEF, pct=BUFF_PCT)
                     self.metrics[actor][M_DEBUFF_APPLICATIONS] += 1
         if skill[15]:
             for target in effects:
                 if self.team[target] == self.team[actor] and self.alive[target]:
-                    self.add_effect(E_BUFF, key, actor, target, skill[18], stat=STAT_ATK, pct=BUFF_PCT)
+                    self.add_effect(E_BUFF, sid, actor, target, skill[18], stat=STAT_ATK, pct=BUFF_PCT)
                     self.metrics[actor][M_BUFF_APPLICATIONS] += 1
         if skill[16] and not skill[19]:
             for target in effects:
                 if self.team[target] == self.team[actor] and self.alive[target]:
-                    self.add_effect(E_BUFF, key, actor, target, skill[18], stat=STAT_DEF, pct=BUFF_PCT)
+                    self.add_effect(E_BUFF, sid, actor, target, skill[18], stat=STAT_DEF, pct=BUFF_PCT)
                     self.metrics[actor][M_BUFF_APPLICATIONS] += 1
         if skill[11]:
             for target in effects:
                 if self.team[target] != self.team[actor] and self.alive[target]:
                     for effect in list(self.effects):
-                        if effect[0] == E_TAUNT and effect[3] == target and effect[1] == key:
+                        if effect[0] == E_TAUNT and effect[3] == target and effect[1] == sid:
                             self.remove_effect_obj(effect)
-                    self.add_effect(E_TAUNT, key, actor, target, skill[12], taunter=actor)
+                    self.add_effect(E_TAUNT, sid, actor, target, skill[12], taunter=actor)
                     self.metrics[actor][M_TAUNT_APPLICATIONS] += 1
         if skill[13]:
             for target in effects:
                 if self.team[target] != self.team[actor] and self.alive[target]:
-                    self.add_effect(E_CC, key, actor, target, skill[14])
+                    self.add_effect(E_CC, sid, actor, target, skill[14])
                     self.metrics[actor][M_CC_APPLICATIONS] += 1
 
     def cast_pure_damage_skill(self, actor: int, dmg_mult: float, dmg_type: int, target_rule: int):
         if dmg_type == DMG_NONE:
             return
         team = self.team[actor]
+        # TGT-017 counters mirror the reference engine's generic cast path
+        # exactly (selection counted before damage semantics are equivalent
+        # because AoE hits each pre-selected target exactly once).
         if dmg_type == DMG_FULL and target_rule == TARGET_ALL_ENEMIES:
+            hit = 0
             for target in range(self.n):
                 if self.alive[target] and self.team[target] != team:
                     self.target_counts[actor][target] += 1
                     self.apply_damage_mult(actor, target, dmg_mult)
+                    hit += 1
+            self.metrics[actor][M_TARGETS_SELECTED] += hit
+            self.metrics[actor][M_CONDITIONAL_TARGET_USES] += 1
+            if hit == 0:
+                self.metrics[actor][M_INVALID_TARGET_ATTEMPTS] += 1
+            self.metrics[actor][M_AOE_TARGET_COUNT] += hit
             return
         if target_rule == TARGET_DEFAULT:
             target = self.default_target(actor)
@@ -538,29 +634,49 @@ class OpcodeBattle:
             target = self.best_hp_pct(actor, enemy=True)
         else:
             base = self.select_targets(actor, target_rule)
-            for target in self.expand_damage_targets(actor, base, dmg_type):
+            self.metrics[actor][M_TARGETS_SELECTED] += len(base)
+            if target_rule == TARGET_DEFAULT:
+                self.metrics[actor][M_DEFAULT_TARGET_USES] += 1
+            else:
+                self.metrics[actor][M_CONDITIONAL_TARGET_USES] += 1
+            if not base:
+                self.metrics[actor][M_INVALID_TARGET_ATTEMPTS] += 1
+            dmg_targets = self.expand_damage_targets(actor, base, dmg_type)
+            if dmg_type == DMG_PARTIAL or dmg_type == DMG_FULL:
+                self.metrics[actor][M_AOE_TARGET_COUNT] += len(dmg_targets)
+            for target in dmg_targets:
                 self.target_counts[actor][target] += 1
                 self.apply_damage_mult(actor, target, dmg_mult)
             return
+        if target_rule == TARGET_DEFAULT:
+            self.metrics[actor][M_DEFAULT_TARGET_USES] += 1
+        else:
+            self.metrics[actor][M_CONDITIONAL_TARGET_USES] += 1
         if target < 0:
+            self.metrics[actor][M_INVALID_TARGET_ATTEMPTS] += 1
             return
+        self.metrics[actor][M_TARGETS_SELECTED] += 1
         if dmg_type == DMG_SINGLE:
             self.target_counts[actor][target] += 1
             self.apply_damage_mult(actor, target, dmg_mult)
         elif dmg_type == DMG_PARTIAL:
             row = self.row[target]
+            hit = 0
             for idx in range(self.n):
                 if self.alive[idx] and self.team[idx] != team and self.row[idx] == row:
                     self.target_counts[actor][idx] += 1
                     self.apply_damage_mult(actor, idx, dmg_mult)
+                    hit += 1
+            self.metrics[actor][M_AOE_TARGET_COUNT] += hit
 
     def apply_shield(self, actor: int, target: int, key: int, value: float, duration: int, linked_hot: float, linked_def: float):
         for shield in list(self.shields):
             if shield[2] == target and shield[0] == key:
-                self.metrics[target][M_SHIELD_OVERWRITTEN] += shield[3]
+                # D6: caster-credited (the overwritten shield's caster).
+                self.metrics[shield[1]][M_SHIELD_OVERWRITTEN] += shield[3]
                 self.shields.remove(shield)
         self.shields.append([key, actor, target, value, value, self.tick, duration, linked_hot, linked_def])
-        self.metrics[target][M_SHIELD_CREATED] += value
+        self.metrics[actor][M_SHIELD_CREATED] += value
 
     def apply_heal(self, actor: int, target: int, amount: float, hot: bool):
         if not self.alive[target]:
@@ -590,22 +706,28 @@ class OpcodeBattle:
             shield[3] -= consumed
             raw_remaining -= consumed
             shield_hit += consumed
-            self.metrics[target][M_SHIELD_CONSUMED] += consumed
-            self.metrics[target][M_DAMAGE_PREVENTED] += consumed
+            # D6 (ruled 2026-07-16): caster-credited single absorption column.
+            self.metrics[shield[1]][M_DAMAGE_ABSORBED_BY_SHIELD] += consumed
             if shield[3] <= 1e-9:
                 self.shields.remove(shield)
         hp_damage = 0.0
         if raw_remaining > 1e-9:
+            mitigated_overflow = 0.0
             if raw_atk > 1e-9:
                 defense = self.current_def(target)
                 eff = raw_atk - defense * 0.5
                 floor = raw_atk * 0.10
                 if eff < floor:
                     eff = floor
-                hp_damage = eff * (raw_remaining / raw_atk)
+                mitigated_overflow = eff * (raw_remaining / raw_atk)
+            hp_damage = mitigated_overflow
             if hp_damage > self.hp[target]:
                 hp_damage = self.hp[target]
             self.hp[target] -= hp_damage
+            # D6: DEF-prevented damage credits the defender.
+            prevented = raw_remaining - mitigated_overflow
+            if prevented > 0.0:
+                self.metrics[target][M_DAMAGE_PREVENTED_BY_DEF] += prevented
         actual = shield_hit + hp_damage
         self.metrics[actor][M_DAMAGE_DEALT] += actual
         self.metrics[actor][M_HP_DAMAGE_DEALT] += hp_damage
@@ -698,7 +820,7 @@ class OpcodeBattle:
         for idx in range(self.n):
             if not self.alive[idx] or self.team[idx] == team:
                 continue
-            value = self.speed[idx]
+            value = self.current_speed(idx)
             row = self.row[idx]
             lane = self.lane[idx]
             if best < 0 or value > best_value or (value == best_value and (row < best_row or (row == best_row and lane < best_lane))):
@@ -776,6 +898,9 @@ def team_metric_totals(battle: OpcodeBattle, side: int) -> dict[str, int | float
             rows[field] = sum(sum(battle.target_counts[idx]) for idx in indexes)
         elif field == "unique_targets":
             rows[field] = sum(sum(1 for value in battle.target_counts[idx] if value) for idx in indexes)
+        elif field == "damage_prevented_total":
+            # D6 derived: own shields' absorption + own DEF prevention.
+            rows[field] = sum(metrics[idx][M_DAMAGE_ABSORBED_BY_SHIELD] + metrics[idx][M_DAMAGE_PREVENTED_BY_DEF] for idx in indexes)
         else:
             metric_idx = METRIC_FIELD_TO_INDEX[field]
             rows[field] = sum(metrics[idx][metric_idx] for idx in indexes)
@@ -783,13 +908,19 @@ def team_metric_totals(battle: OpcodeBattle, side: int) -> dict[str, int | float
     return rows
 
 
+def _rint2(value):
+    from .binary_unit_metrics import rint_hundredths
+    return rint_hundredths(value)
+
+
 def side_metric_columns(battle: OpcodeBattle) -> dict[str, int | float]:
     columns = {}
     totals = {"A": team_metric_totals(battle, 0), "B": team_metric_totals(battle, 1)}
     for prefix, side in (("team_a", "A"), ("defender", DEFENDER_SIDE), ("team_b", "B"), ("attacker", ATTACKER_SIDE)):
         side_totals = totals[side]
+        from .binary_unit_metrics import round_recorded_metric
         for field in SIDE_METRIC_FIELDS:
-            columns[f"{prefix}_{field}"] = side_totals[field]
+            columns[f"{prefix}_{field}"] = round_recorded_metric(side_totals[field], field)
     return columns
 
 
@@ -812,6 +943,8 @@ def interpret_result(battle: OpcodeBattle) -> dict[str, str | int | float]:
     arena_outcome = "attacker_clear" if arena_winner_side == "B" else "defender_hold"
     team_a_hp = sum(battle.hp[idx] for idx in range(battle.n) if battle.alive[idx] and battle.team[idx] == 0)
     team_b_hp = sum(battle.hp[idx] for idx in range(battle.n) if battle.alive[idx] and battle.team[idx] == 1)
+    max_hp_a = sum(battle.max_hp[idx] for idx in range(battle.n) if battle.team[idx] == 0)
+    max_hp_b = sum(battle.max_hp[idx] for idx in range(battle.n) if battle.team[idx] == 1)
     return {
         "raw_outcome": raw_outcome,
         "raw_winner_side": raw_winner_side,
@@ -820,15 +953,21 @@ def interpret_result(battle: OpcodeBattle) -> dict[str, str | int | float]:
         "tick_cap_reached": int(raw_outcome == "tick_cap_unresolved"),
         "team_a_alive": alive_a,
         "team_b_alive": alive_b,
-        "team_a_hp_remaining": round(team_a_hp, 6),
-        "team_b_hp_remaining": round(team_b_hp, 6),
+        "team_a_hp_remaining": _rint2(team_a_hp),
+        "team_b_hp_remaining": _rint2(team_b_hp),
+        # F7d: percentage of the side's total starting HP still standing.
+        "team_a_hp_remaining_pct": round(team_a_hp / max_hp_a, 6) if max_hp_a else 0.0,
+        "team_b_hp_remaining_pct": round(team_b_hp / max_hp_b, 6) if max_hp_b else 0.0,
     }
 
 
 def opcode_battle_row(packet_name: str, battle_index: int, defender: OpcodeTeam, attacker: OpcodeTeam, config_hash: str, max_ticks: int) -> dict:
     battle = OpcodeBattle(defender, attacker)
     battle.run(max_ticks)
+    result = interpret_result(battle)
+    winner_side = result["raw_winner_side"]
     row = {
+        "winner_team_id": defender.spec.team_id if winner_side == "A" else attacker.spec.team_id if winner_side == "B" else "",
         "packet_name": packet_name,
         "battle_index": battle_index,
         "team_a_id": defender.spec.team_id,
@@ -845,7 +984,7 @@ def opcode_battle_row(packet_name: str, battle_index: int, defender: OpcodeTeam,
         "team_b_role_shell": attacker.spec.role_shell,
         "tick_count": battle.tick,
         "config_hash": config_hash,
-        **interpret_result(battle),
+        **result,
         **side_metric_columns(battle),
     }
     return {field: row[field] for field in BATTLE_FIELDS}

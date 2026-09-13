@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
 import csv
@@ -13,8 +13,10 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import MODULE_PCTS, SKILLSETS, SPEC_VERSION
+from .config_provenance import combat_config, combat_hash_of, config_hash_of, provenance
 from .fast_opcode_core import OpcodeTeam, compile_teams, opcode_battle_row
 from .fast_packet_runner import DEFAULT_MAX_TICKS, PARITY_MAX_TICKS
+from .run_reports import DEFAULT_MAX_FLAGGED_REPLAYS, FlaggedReplayWriter, write_run_reports, write_schema_catalog
 from .packet_runner import (
     ACTIVE_MODULES,
     ATTACKER_SIDE,
@@ -27,21 +29,27 @@ from .packet_runner import (
     ROLE_SLOT_PRIORITIES,
     TEAM_FIELDS,
     count_rows,
+    guard_large_run,
     legal_teams,
     module_summary_rows,
     packet_pairs,
     packet_teams,
+    structural_combat_config,
     team_catalog_rows,
+    validate_module_registry,
     write_csv,
 )
 
 OPCODE_SIM_VERSION = "fast_opcode_core_v001"
-DEFAULT_WORKERS = 8
+# L6 (ruled 2026-07-16): workers default 1 everywhere for now; future default
+# becomes packet-size- and ladder-driven once benching completes.
+DEFAULT_WORKERS = 1
 SOURCE_VERSION_LABEL = "fast_simulator_rule_checklist_v005.md"
 CODE_VERSION_LABEL = f"{SPEC_VERSION} / {OPCODE_SIM_VERSION}"
 
 
 def config_snapshot(max_ticks: int = DEFAULT_MAX_TICKS, workers: int = DEFAULT_WORKERS, batch_size: int = 1000) -> dict:
+    combat = combat_config(max_ticks, structural_combat_config())
     return {
         "simulator_core": OPCODE_SIM_VERSION,
         "source_version_label": SOURCE_VERSION_LABEL,
@@ -52,52 +60,28 @@ def config_snapshot(max_ticks: int = DEFAULT_MAX_TICKS, workers: int = DEFAULT_W
         "default_workers": DEFAULT_WORKERS,
         "workers": workers,
         "batch_size": batch_size,
-        "team_a_default": "defender",
-        "team_b_default": "attacker",
-        "attacker_side": ATTACKER_SIDE,
-        "defender_side": DEFENDER_SIDE,
-        "arena_tick_cap_interpretation": "attacker failure to eliminate defender before tick cap is defender win",
-        "active_modules": ACTIVE_MODULES,
-        "inactive_defined_modules": ["Fast Taunt Tank", "DoT DPS"],
-        "pure_duplicate_control_modules": PURE_DUPLICATE_CONTROL_MODULES,
-        "formation_slots": FORMATION_SLOTS,
-        "role_slot_priorities": ROLE_SLOT_PRIORITIES,
-        "role_assignment_order": ROLE_ASSIGNMENT_ORDER,
-        "module_pcts": MODULE_PCTS,
-        "skillsets": {
-            module: [
-                {
-                    "key": skill.key,
-                    "name": skill.name,
-                    "cooldown": skill.cooldown,
-                    "damage_mult": skill.damage_mult,
-                    "damage_type": skill.damage_type,
-                    "target_rule": skill.target_rule,
-                    "heal_mult": skill.heal_mult,
-                    "shield_kind": skill.shield_kind,
-                    "shield_mult": skill.shield_mult,
-                    "applies_dot": skill.applies_dot,
-                    "applies_taunt": skill.applies_taunt,
-                    "applies_cc": skill.applies_cc,
-                }
-                for skill in skills
-            ]
-            for module, skills in SKILLSETS.items()
-        },
+        "combat": combat,
+        "combat_hash": combat_hash_of(combat),
+        "row_hash_semantics": "battle rows and run summaries carry combat_hash (rule-defining values only; OUT-006 5a ruling 2026-07-16)",
+        "provenance": provenance(),
     }
 
 
 def snapshot_hash(snapshot: dict) -> str:
-    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest()
+    # Full-snapshot hash minus volatile provenance (git/timestamp); includes
+    # execution settings. Rows carry the combat_hash instead (5a ruling).
+    return config_hash_of(snapshot)
 
 
 def write_config_snapshot(output_dir: Path, max_ticks: int, workers: int, batch_size: int) -> str:
+    """Write the receipt files; return the COMBAT hash for row stamping."""
     snapshot = config_snapshot(max_ticks=max_ticks, workers=workers, batch_size=batch_size)
     digest = snapshot_hash(snapshot)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "config_snapshot.json").write_text(json.dumps(snapshot, indent=2))
     (output_dir / "config_snapshot_hash.txt").write_text(digest + "\n")
-    return digest
+    (output_dir / "combat_hash.txt").write_text(snapshot["combat_hash"] + "\n")
+    return snapshot["combat_hash"]
 
 
 @dataclass(frozen=True)
@@ -196,6 +180,11 @@ def run_index_tasks(packet: str, tasks: Iterable[OpcodeIndexTask], workers: int,
 def append_row_batch(path: Path, rows: list[dict], fields: list[str], append: bool):
     if not rows:
         return
+    if fields is BATTLE_FIELDS:
+        # typed battle-row rendering (Cody ruling 2026-07-20; see
+        # packet_runner.write_csv for the full provenance)
+        from .binary_unit_metrics import coerce_battle_row_types
+        rows = [coerce_battle_row_types(dict(row)) for row in rows]
     path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not append or not path.exists()
     mode = "a" if append else "w"
@@ -214,45 +203,45 @@ def run_packet(
     workers: int = DEFAULT_WORKERS,
     batch_size: int = 1000,
     progress_every: int = 1000,
+    allow_large_run: bool = False,
+    max_flagged_replays: int = DEFAULT_MAX_FLAGGED_REPLAYS,
 ) -> dict:
     if workers < 1:
         raise ValueError("workers must be >= 1")
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
+    validate_module_registry()  # MOD-020 (ruled 16a)
+    guard_large_run(len(packet_teams(packet)) ** 2, allow_large_run)  # PKT-022 (ruled F1)
     config_hash = write_config_snapshot(output_dir, max_ticks=max_ticks, workers=workers, batch_size=batch_size)
-    write_csv(output_dir / f"packet_{packet}_team_summary.csv", team_catalog_rows(packet_teams(packet)), TEAM_FIELDS)
+    write_csv(output_dir / f"packet_{packet}_team_catalog.csv", team_catalog_rows(packet_teams(packet)), TEAM_FIELDS)
     write_csv(output_dir / f"packet_{packet}_module_summary.csv", module_summary_rows(), MODULE_SUMMARY_FIELDS)
 
     output_path = output_dir / f"packet_{packet}_battles.csv"
     replay_path = output_dir / f"packet_{packet}_flagged_replays.jsonl"
+    total_rows = len(packet_teams(packet)) ** 2
+    planned_rows = min(total_rows, max_rows) if max_rows is not None else total_rows
     rows_written = 0
     tick_cap_rows = 0
     batch = []
-    flagged = []
     append = False
     chunksize = max(1, min(batch_size, 500))
     started = time.perf_counter()
     tasks = index_battle_tasks(packet, config_hash, max_ticks=max_ticks, max_rows=max_rows)
-    with replay_path.open("w") as replay_handle:
+    with FlaggedReplayWriter(replay_path, cap=max_flagged_replays) as replay_writer:
         for row in run_index_tasks(packet, tasks, workers=workers, chunksize=chunksize):
             batch.append(row)
             rows_written += 1
             if row["tick_cap_reached"]:
-                flagged.append(row)
+                replay_writer.write(row, reason="tick_cap")
                 tick_cap_rows += 1
             if len(batch) >= batch_size:
                 append_row_batch(output_path, batch, BATTLE_FIELDS, append)
                 append = True
                 batch.clear()
-                for flagged_row in flagged:
-                    replay_handle.write(json.dumps(flagged_row) + "\n")
-                flagged.clear()
             if progress_every and rows_written % progress_every == 0:
                 elapsed = max(time.perf_counter() - started, 1e-9)
                 print(f"[fast_opcode_runner] {packet}: {rows_written} rows in {elapsed:.1f}s ({rows_written / elapsed:.1f} rows/s)", file=sys.stderr, flush=True)
         append_row_batch(output_path, batch, BATTLE_FIELDS, append)
-        for flagged_row in flagged:
-            replay_handle.write(json.dumps(flagged_row) + "\n")
 
     elapsed = time.perf_counter() - started
     summary = {
@@ -266,18 +255,31 @@ def run_packet(
         "progress_every": progress_every,
         "elapsed_seconds": round(elapsed, 6),
         "rows_per_second": round(rows_written / elapsed, 6) if elapsed > 0 else None,
+        **replay_writer.summary(),
     }
     (output_dir / f"packet_{packet}_run_summary.json").write_text(json.dumps(summary, indent=2))
-    (output_dir / "technical_run_status.md").write_text(
-        "\n".join([
-            "# Fast Opcode Technical Run Status",
-            "",
-            f"Simulator core: {OPCODE_SIM_VERSION}",
-            f"Packet: {packet}",
-            f"Rows written: {rows_written}",
-            f"Tick-cap rows: {tick_cap_rows}",
-            "Purpose: technical opcode-core validation/performance output only; not balance analysis.",
-        ]) + "\n"
+    # F7f shared wrapper (writes technical_run_status.md + integrity summary);
+    # A4 capped-run label; A5 schema catalog.
+    write_run_reports(
+        output_dir,
+        packet,
+        mode="opcode runner (Mode 3 battle rows)",
+        expected_rows=planned_rows,
+        rows_written=rows_written,
+        combat_hash=config_hash,
+        capped=max_rows is not None,
+        tick_cap_rows=tick_cap_rows,
+        extra=replay_writer.summary(),
+    )
+    write_schema_catalog(
+        output_dir,
+        {
+            f"packet_{packet}_battles.csv": BATTLE_FIELDS,
+            f"packet_{packet}_team_catalog.csv": TEAM_FIELDS,
+            f"packet_{packet}_module_summary.csv": MODULE_SUMMARY_FIELDS,
+            f"packet_{packet}_flagged_replays.jsonl": ["flag_reason"] + BATTLE_FIELDS,
+        },
+        mode="opcode runner (Mode 3 battle rows)",
     )
     return summary
 
@@ -318,6 +320,8 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--batch-size", type=int, default=1000)
     parser.add_argument("--progress-every", type=int, default=1000)
+    parser.add_argument("--allow-large-run", action="store_true", help="Explicitly permit runs above the PKT-022 large-run row threshold")
+    parser.add_argument("--max-flagged-replays", type=int, default=DEFAULT_MAX_FLAGGED_REPLAYS, help="Cap on flagged replay rows written (F9); 0 = unlimited")
     args = parser.parse_args(argv)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -335,6 +339,8 @@ def main(argv: list[str] | None = None):
             workers=args.workers,
             batch_size=args.batch_size,
             progress_every=args.progress_every,
+            allow_large_run=args.allow_large_run,
+            max_flagged_replays=args.max_flagged_replays,
         )
     write_manifest(args.output_dir, args.mode, args.packet, args.max_ticks, args.workers, args.batch_size)
     if summary is not None:

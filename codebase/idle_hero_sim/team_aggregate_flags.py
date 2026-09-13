@@ -119,7 +119,7 @@ STALL_MIN_BATTLES = MIN_BATTLES  # back-compat alias (shared floor for all flags
 
 # Packet-relative robust outlier logic is only used when the packet has at least
 # this many rows. Below it, small-N behaviour falls back to absolute rails only
-# (1v1 = 9 teams -> rails only; 2v2 = 36 teams -> robust + rails).
+# (1v1 = 11 teams -> rails only; 2v2 = 55 teams -> robust + rails).
 MIN_ROWS_FOR_ROBUST = 12
 
 # Modified z-score (Iglewicz-Hoaglin) outlier cut and saturation point.

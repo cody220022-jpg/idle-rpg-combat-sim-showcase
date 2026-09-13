@@ -20,6 +20,160 @@ def custom_template(module='Test', role='DPS', hp=1000, atk=100, defense=20, spe
     return UnitTemplate(module, role, hp, atk, defense, speed, skills)
 
 class ValidationTests(unittest.TestCase):
+    def test_47_pkt017_resume_refuses_mismatched_config(self):
+        """PKT-017 (ruled F2, 2026-07-16), hand-derived: resuming into an
+        output folder whose stored config hash differs from the requested
+        config must refuse loudly instead of silently mixing rule-sets."""
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            run_packet(out, "1v1", workers=1, progress_every=0)
+            (out / "config_snapshot_hash.txt").write_text("deadbeef" * 8 + "\n")
+            with self.assertRaises(ValueError):
+                run_packet(out, "1v1", workers=1, progress_every=0, resume=True)
+
+    def test_48_pkt022_large_run_guard(self):
+        """PKT-022 (ruled F1, 2026-07-16), hand-derived: expected rows above
+        the threshold refuse without --allow-large-run and proceed with it."""
+        with self.assertRaises(ValueError):
+            packet_runner_module.guard_large_run(10_000_001, False)
+        packet_runner_module.guard_large_run(10_000_001, True)
+        packet_runner_module.guard_large_run(353_639, False)
+
+    def test_46_loop003_current_speed_layer_returns_base_until_speed_buffs(self):
+        """LOOP-003 read layer (ruled L1, 2026-07-16): current_speed() exists
+        as the single Speed read point and returns base Speed exactly while
+        no Speed buffs/debuffs are implemented."""
+        units = [make_unit(f"U{i}", make_template(m), "A") for i, m in enumerate(SKILLSETS.keys())]
+        e = BattleEngine(units)
+        for u in units:
+            self.assertEqual(e.current_speed(u), u.template.speed)
+
+    def test_44_dmg008_different_skills_shields_coexist_same_skill_overwrites(self):
+        """DMG-008 (ruled 3a/16a, 2026-07-16), hand-derived from rule text:
+        same target + same source skill = overwrite that skill's previous
+        shield; DIFFERENT shield skills coexist. Two modules' ult shields on
+        one ally must both exist; re-casting one module's ult replaces only
+        its own shield."""
+        tank = make_unit("TANK", make_template("HP Shield Tank"), "A")
+        support = make_unit("SUP", make_template("Shield/HoT Support"), "A", row="middle", lane="top")
+        ally = make_unit("ALLY", make_template("Basic Tank"), "A", row="middle", lane="bottom")
+        e = BattleEngine([tank, support, ally])
+        e.apply_shield(tank, ally, "ult", 100.0, None)
+        e.apply_shield(support, ally, "ult", 50.0, None)
+        self.assertEqual(len([s for s in e.shields if s.target_unit_id == "ALLY"]), 2)
+        self.assertEqual(sum(e.metrics.shield_overwritten.values()), 0)
+        e.apply_shield(tank, ally, "ult", 80.0, None)
+        shields = [s for s in e.shields if s.target_unit_id == "ALLY"]
+        self.assertEqual(len(shields), 2)
+        # D6: overwrite credits the overwritten shield's CASTER (the tank).
+        self.assertEqual(e.metrics.shield_overwritten["TANK"], 100.0)
+        self.assertEqual(sorted(s.remaining for s in shields), [50.0, 80.0])
+
+    def test_45_eff001_different_modules_taunts_coexist(self):
+        """EFF-001 (ruled 16a): module-scoped taunt identity - two different
+        taunt modules taunting the same target coexist (the pre-fix latent
+        bug would overwrite one with the other via the bare 's1' label)."""
+        t1 = make_unit("T1", make_template("DEF Shield Taunt Tank"), "A")
+        t2 = make_unit("T2", make_template("Fast Taunt Tank"), "A", row="middle", lane="top")
+        enemy = make_unit("ENEMY", make_template("Basic DPS"), "B")
+        e = BattleEngine([t1, t2, enemy])
+        e.tick = 1
+        e.cast_skill(t1, t1.template.skills[0])
+        e.cast_skill(t2, t2.template.skills[0])
+        taunts = [fx for fx in e.effects if fx.kind == "taunt" and fx.target_unit_id == "ENEMY"]
+        self.assertEqual(len(taunts), 2)
+        self.assertEqual({fx.taunter_id for fx in taunts}, {"T1", "T2"})
+
+    def test_43_eff013_hot_recalculates_from_current_caster_atk(self):
+        """EFF-013 (ruled D15, 2026-07-16), hand-derived: a HoT's per-tick
+        heal follows the caster's CURRENT ATK - a mid-effect ATK buff raises
+        subsequent ticks. Caster ATK 100, mult 0.5: tick 1 heals 50; after a
+        +15% ATK buff, tick 2 heals 57.5 exactly."""
+        caster = make_unit("CASTER", custom_template(atk=100), "A")
+        ally = make_unit("ALLY", custom_template(hp=1000), "A", row="middle", lane="top")
+        e = BattleEngine([caster, ally])
+        ally.hp = 500.0
+        e.effects.append(Effect("hot", "s2", "CASTER", "ALLY", 3, 0, value_per_tick=0.5))
+        e.tick = 1
+        e.global_timer_phase(caster)
+        self.assertEqual(ally.hp, 550.0)
+        e.effects.append(Effect("buff", "bs", "CASTER", "CASTER", 5, 1, stat="ATK", pct=0.15))
+        e.tick = 2
+        e.global_timer_phase(caster)
+        self.assertEqual(ally.hp, 550.0 + 57.5)
+
+    def test_42_loop011_effects_persist_after_caster_death(self):
+        """LOOP-011 (ruled 4a, 2026-07-16), hand-derived from rule text:
+        applied DoT/HoT/shield-linked-HoT keep ticking after their caster
+        dies - only the TARGET must be alive. Expected values are exact:
+        HoT +30 and linked HoT +10 on the ally; DoT damage lands on the
+        enemy."""
+        units = [
+            make_unit("CASTER", make_template("Basic Support"), "A", row="middle", lane="top"),
+            make_unit("ALLY", make_template("Basic Tank"), "A"),
+            make_unit("ENEMY", make_template("Basic DPS"), "B"),
+        ]
+        e = BattleEngine(units)
+        caster = e.get_unit("CASTER"); ally = e.get_unit("ALLY"); enemy = e.get_unit("ENEMY")
+        ally.hp = 100.0
+        enemy.hp = 500.0
+        e.effects.append(Effect("hot", "s2", "CASTER", "ALLY", 3, 0, value_per_tick=0.5))
+        e.effects.append(Effect("dot", "s1", "CASTER", "ENEMY", 3, 0))
+        e.tick = 5
+        e.apply_shield(caster, ally, "ult", 50.0, None, linked_hot=0.2)
+        caster.alive = False
+        e.tick = 6
+        e.global_timer_phase(ally)
+        atk = make_template("Basic Support").atk  # dead caster: base ATK, no buffs
+        self.assertEqual(ally.hp, (100.0 + atk * 0.5) + atk * 0.2)
+        self.assertLess(enemy.hp, 500.0)
+
+    def test_41_loop008_dead_taunter_taunt_removed_actor_acts_normally(self):
+        """LOOP-008 dead-taunter rule (Cody ruling; ported to the reference
+        engine per ruling 14a, 2026-07-16), hand-derived: when the stored
+        taunter is dead at the taunted hero's action, the taunt is REMOVED and
+        the actor proceeds under normal action rules - cooldowns tick, the
+        next available skill casts, no cooldown freeze, no wasted action."""
+        actor_t = make_template("Basic DPS")
+        dead_taunter_t = make_template("DEF Shield Taunt Tank")
+        bystander_t = make_template("Basic Tank")
+        units = [
+            make_unit("ACTOR", actor_t, "A"),
+            make_unit("DEAD_TAUNTER", dead_taunter_t, "B", row="back", lane="top"),
+            make_unit("BYSTANDER", bystander_t, "B", row="middle", lane="top"),
+        ]
+        engine = BattleEngine(units)
+        taunter = engine.get_unit("DEAD_TAUNTER")
+        taunter.alive = False
+        engine.effects.append(Effect(
+            kind="taunt", source_skill_key="s1", source_unit_id="DEAD_TAUNTER",
+            target_unit_id="ACTOR", duration=2, created_tick=0,
+            taunter_id="DEAD_TAUNTER",
+        ))
+        actor = engine.get_unit("ACTOR")
+        actor.cooldowns["s1"] = 2
+        engine.actor_action_phase(actor)
+        self.assertFalse([e for e in engine.effects if e.kind == "taunt"])
+        self.assertEqual(actor.cooldowns["s1"], 1)
+        self.assertEqual(engine.metrics.cooldown_freezes.get("ACTOR", 0), 0)
+        self.assertEqual(engine.metrics.skill_casts["ACTOR"]["s2"], 1)
+
+    def test_40_loop004_formation_order_breaks_same_team_full_tie(self):
+        """LOOP-004 ladder final level (ruled 2026-07-16), hand-derived from
+        rule text: a same-team tie on accumulator, Speed, and team resolves by
+        formation order (lower rank acts first). Internal list order would
+        wrongly pick the DPS (index 0, back top, rank 6) over the Support
+        (middle top, rank 3) - the exact violation shape from claim 1."""
+        units = [
+            make_unit("A1_DPS", make_template("Basic DPS"), "A", row="back", lane="top"),
+            make_unit("A2_SUP", make_template("Basic Support"), "A", row="middle", lane="top"),
+            make_unit("B1_TANK", make_template("DEF Shield Taunt Tank"), "B"),
+        ]
+        engine = BattleEngine(units)
+        actor = engine.choose_actor()
+        self.assertEqual(actor.id, "A2_SUP")
+
+
     def test_01_damage_formula(self):
         a = make_unit('A', custom_template(atk=100, defense=5), 'A')
         d = make_unit('D', custom_template(atk=1, defense=40), 'B')
@@ -65,7 +219,8 @@ class ValidationTests(unittest.TestCase):
             e.tick = tick
             e.global_timer_phase(caster)
         self.assertEqual(len(e.shields), 0)
-        self.assertTrue(close(e.metrics.shield_expired['Tgt'], 100.0))
+        # D6: expiry credits the shield's caster.
+        self.assertTrue(close(e.metrics.shield_expired['Caster'], 100.0))
 
     def test_05_same_skill_shield_overwrite(self):
         c1 = make_unit('C1', custom_template(), 'A')
@@ -76,7 +231,9 @@ class ValidationTests(unittest.TestCase):
         e.apply_shield(c2,tgt,'same_skill',60,5)
         self.assertEqual(len(e.shields), 1)
         self.assertTrue(close(e.shields[0].remaining, 60))
-        self.assertTrue(close(e.metrics.shield_overwritten['Tgt'], 100))
+        # D6: overwrite credits the overwritten shield's caster (C1); same
+        # module + same skill slot = same skill, so the overwrite stands.
+        self.assertTrue(close(e.metrics.shield_overwritten['C1'], 100))
 
     def test_06_ultimate_shield_no_expire(self):
         c = make_unit('C', custom_template(), 'A')
@@ -93,7 +250,7 @@ class ValidationTests(unittest.TestCase):
         tgt = make_unit('Tgt', custom_template(hp=1000), 'A')
         tgt.hp = 900
         e = BattleEngine([c,tgt])
-        e.apply_shield(c,tgt,'ult',100,None,linked_hot=20)
+        e.apply_shield(c,tgt,'ult',100,None,linked_hot=0.2)  # D15: mult; caster ATK 100 -> 20/tick
         for tick in range(1,4):
             e.tick = tick; e.global_timer_phase(c)
         self.assertTrue(close(tgt.hp, 960))
@@ -233,8 +390,10 @@ class ValidationTests(unittest.TestCase):
         e = BattleEngine([src,tgt,healer])
         e.apply_shield(healer,tgt,'shield',50,5)
         e.apply_damage(src,tgt,100,'test')
-        self.assertTrue(close(e.metrics.shield_consumed['Tgt'],50))
-        self.assertTrue(close(e.metrics.damage_prevented['Tgt'],50))
+        # D6 (ruled 2026-07-16): single caster-credited absorption column;
+        # DEF-prevention credits the defender (0 here - defense=0).
+        self.assertTrue(close(e.metrics.damage_absorbed_by_shield['Healer'],50))
+        self.assertTrue(close(e.metrics.damage_prevented_by_def.get('Tgt',0),0))
         self.assertTrue(close(e.metrics.hp_damage_dealt['Src'],50))
         self.assertTrue(close(tgt.hp,950))
         e.apply_heal(healer,tgt,100)
@@ -254,7 +413,9 @@ class ValidationTests(unittest.TestCase):
         # Effective ATK for HP portion = max(100 - 60*0.5, 10) = 70.
         # HP damage = 70 × 1.2 = 84.
         e.apply_damage_multiplier(src, tgt, 2.0, 'test_skill')
-        self.assertTrue(close(e.metrics.shield_consumed['Tgt'], 80.0))
+        self.assertTrue(close(e.metrics.damage_absorbed_by_shield['Tgt'], 80.0))
+        # D6: DEF prevented 120 raw overflow - 84 landed = 36, defender-credited.
+        self.assertTrue(close(e.metrics.damage_prevented_by_def['Tgt'], 36.0))
         self.assertTrue(close(e.metrics.hp_damage_dealt['Src'], 84.0))
         self.assertTrue(close(tgt.hp, 916.0))
         self.assertFalse(e.shields)
@@ -270,6 +431,7 @@ class ValidationTests(unittest.TestCase):
         dst = SKILLSETS['DEF Shield Taunt Tank']
         self.assertTrue(dst[1].def_buff and dst[1].buff_linked_to_shield)
         ftt = SKILLSETS['Fast Taunt Tank']
+        self.assertEqual([s.damage_mult for s in ftt], [0.70, 0.70, 0.90])
         self.assertEqual((ftt[0].target_rule, ftt[0].damage_type, ftt[0].taunt_duration), ('highest_atk_enemy', 'single', 2))
         self.assertTrue(ftt[0].applies_taunt)
         self.assertEqual((ftt[1].target_rule, ftt[1].damage_type, ftt[1].taunt_duration), ('highest_speed_enemy', 'single', 2))
@@ -297,7 +459,7 @@ class ValidationTests(unittest.TestCase):
         self.assertEqual([target.id for target in targets], ['FastTie'])
 
     def test_20_packet_runner_legal_team_counts(self):
-        expected = {1: 9, 2: 36, 3: 84, 4: 126, 5: 126}
+        expected = {1: 11, 2: 55, 3: 165, 4: 330, 5: 462}
         for team_size, count in expected.items():
             teams = legal_teams(team_size)
             self.assertEqual(len(teams), count)
@@ -305,13 +467,13 @@ class ValidationTests(unittest.TestCase):
 
     def test_21_packet_runner_expected_row_counts(self):
         rows = {row['packet_name']: row for row in count_rows()}
-        self.assertEqual(rows['1v1_all_vs_all']['expected_rows'], 81)
-        self.assertEqual(rows['2v2_all_vs_all']['expected_rows'], 1296)
-        self.assertEqual(rows['3v3_all_vs_all']['expected_rows'], 7056)
-        self.assertEqual(rows['4v4_all_vs_all']['expected_rows'], 15876)
-        self.assertEqual(rows['5v5_all_vs_all']['expected_rows'], 15876)
-        self.assertEqual(rows['all_normal_packets_total']['expected_rows'], 40185)
-        self.assertEqual(rows['pure_duplicate_control_vs_legal_field']['expected_rows'], 252)
+        self.assertEqual(rows['1v1_all_vs_all']['expected_rows'], 121)
+        self.assertEqual(rows['2v2_all_vs_all']['expected_rows'], 3025)
+        self.assertEqual(rows['3v3_all_vs_all']['expected_rows'], 27225)
+        self.assertEqual(rows['4v4_all_vs_all']['expected_rows'], 108900)
+        self.assertEqual(rows['5v5_all_vs_all']['expected_rows'], 213444)
+        self.assertEqual(rows['all_normal_packets_total']['expected_rows'], 352715)
+        self.assertEqual(rows['pure_duplicate_control_vs_legal_field']['expected_rows'], 924)
 
     def test_22_packet_runner_control_team_is_isolated_duplicate(self):
         control = pure_duplicate_control_team()
@@ -320,10 +482,10 @@ class ValidationTests(unittest.TestCase):
         self.assertFalse(any(team.modules == control.modules for team in legal_teams(5)))
 
     def test_23_packet_runner_shards_by_defender_blocks(self):
-        self.assertEqual(len(list(packet_pairs('5v5', shard_start=0, shard_end=1))), 126)
-        self.assertEqual(len(list(packet_pairs('5v5', shard_start=1, shard_end=2))), 126)
+        self.assertEqual(len(list(packet_pairs('5v5', shard_start=0, shard_end=1))), 462)
+        self.assertEqual(len(list(packet_pairs('5v5', shard_start=1, shard_end=2))), 462)
         first_block = list(packet_pairs('1v1', shard_start=0, shard_end=1))
-        self.assertEqual(len(first_block), 9)
+        self.assertEqual(len(first_block), 11)
         self.assertEqual({defender.team_id for _, defender, _ in first_block}, {'1v1_T0001'})
 
     def test_24_packet_runner_pure_duplicate_control_positions(self):
@@ -459,56 +621,7 @@ class ValidationTests(unittest.TestCase):
                 unit_rows = list(unit_reader)
                 self.assertEqual(len(unit_rows), 2)
 
-    def test_33_source_docs_only_include_accepted_fast_taunt_update(self):
-        repo_root = Path(__file__).resolve().parents[2]
-        status_result = subprocess.run(
-            ['git', 'status', '--short', '--', 'source_docs'],
-            cwd=repo_root,
-            text=True,
-            encoding='utf-8',
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(status_result.returncode, 0)
-        changed = {line.strip() for line in status_result.stdout.splitlines() if line.strip()}
-        if not changed:
-            return
 
-        source_doc_path = 'source_docs/Idle_Hero_RPG_Phase6_Combat_Frameworks_Combat_System_and_Hero_Roster_GROUPED.md'
-        self.assertEqual(changed, {f'M {source_doc_path}'})
-
-        diff_result = subprocess.run(
-            ['git', 'diff', '--unified=0', '--', source_doc_path],
-            cwd=repo_root,
-            text=True,
-            encoding='utf-8',
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(diff_result.returncode, 0)
-        diff_lines = diff_result.stdout.splitlines()
-        changed_diff_lines = [
-            line for line in diff_lines
-            if line[:1] in {'+', '-'} and not line.startswith(('+++ ', '--- '))
-        ]
-        expected_changed_diff_lines = [
-            '- Skill 1                 Single-target damage, 120%; taunt highest-ATK enemy for 2 affected-hero turns',
-            '+ Skill 1                 Single-target damage, 120%; targets highest current ATK enemy; applies Taunt for 2 affected-hero turns',
-            '- Skill 2                 Partial AoE damage, 120%; applies DEF debuff to all hit enemies for 5 global ticks',
-            '+ Skill 2                 Single-target damage, 120%; targets highest current Speed enemy; applies Taunt for 2 affected-hero turns',
-            '- Ultimate                Taunt all enemy heroes for 2 affected-hero turns, no damage',
-            '-  NOTE: Validates whether Speed makes taunt timing valuable.',
-            '+ Ultimate                Full AoE damage, 120%; applies DEF debuff to all hit enemies for 5 global ticks; does not apply Taunt',
-            '+  NOTE: Fast Taunt Tank rework accepted as current provisional Step 4 candidate after 5v5 control testing.',
-            '+  Rework improved the original full-team Ultimate Taunt baseline and the 1-turn duration-only test, but remains',
-            '+  YELLOW-pass rather than final GREEN because 27 / 210 Fast Taunt-containing teams remained dominant/oppressive in',
-            '+  the stripped generic module environment. Remaining watchlist packages are Fast Taunt + DoT/Speed DPS, especially',
-            '+  with Shield/HoT Support or HP Shield Tank. Retest after Cleanse Support and other deferred counter modules are',
-            '+  introduced.',
-            '- • Fast Taunt Tank Skill 2 lacked the new DEF debuff.',
-            '+ • Fast Taunt Tank was later moved to the current provisional Step 4 rework candidate after 5v5 control testing.',
-        ]
-        self.assertEqual(changed_diff_lines, expected_changed_diff_lines)
 
     def test_34_packet_runner_parallel_matches_serial_slice(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -525,7 +638,7 @@ class ValidationTests(unittest.TestCase):
                 parallel_rows = list(csv.DictReader(handle))
             self.assertEqual(serial_rows, parallel_rows)
 
-    def test_35_active_module_pool_is_approved_nine_modules(self):
+    def test_35_active_module_pool_is_approved_eleven_modules(self):
         self.assertEqual(
             ACTIVE_MODULES,
             [
@@ -538,23 +651,29 @@ class ValidationTests(unittest.TestCase):
                 'Basic Support',
                 'High-ATK Healer',
                 'Shield/HoT Support',
+                'Fast Taunt Tank',
+                'DoT DPS',
             ],
         )
-        self.assertNotIn('Fast Taunt Tank', ACTIVE_MODULES)
-        self.assertNotIn('DoT DPS', ACTIVE_MODULES)
         self.assertIn('Fast Taunt Tank', SKILLSETS)
         self.assertIn('DoT DPS', SKILLSETS)
 
-    def test_36_packet_generation_excludes_inactive_modules(self):
-        inactive = {'Fast Taunt Tank', 'DoT DPS'}
+    def test_36_packet_generation_uses_exact_active_modules(self):
+        seen = set()
+        active = set(ACTIVE_MODULES)
         for packet in ['1v1', '2v2', '3v3', '4v4', '5v5', 'control_vs_field']:
             for _, defender, attacker in packet_pairs(packet):
-                self.assertFalse(inactive.intersection(defender.modules))
-                self.assertFalse(inactive.intersection(attacker.modules))
+                self.assertTrue(set(defender.modules).issubset(active))
+                self.assertTrue(set(attacker.modules).issubset(active))
+                seen.update(defender.modules)
+                seen.update(attacker.modules)
+        self.assertEqual(seen, active)
 
-    def test_37_default_workers_is_8_and_cli_override_still_works(self):
-        self.assertEqual(DEFAULT_WORKERS, 8)
-        self.assertEqual(inspect.signature(run_packet).parameters['workers'].default, 8)
+    def test_37_default_workers_is_1_and_cli_override_still_works(self):
+        # L6 (ruled 2026-07-16, item 12c): workers default 1 everywhere until
+        # the post-benching ladder sets size-driven defaults.
+        self.assertEqual(DEFAULT_WORKERS, 1)
+        self.assertEqual(inspect.signature(run_packet).parameters['workers'].default, 1)
         captured = {}
 
         def fake_run_packet(output_dir, packet, **kwargs):

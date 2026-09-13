@@ -1,8 +1,0 @@
-Idle Hero RPG - Step 4 Simulator Validation Report
-Spec: Phase 6 Step 4 Generic Module Family Interaction Test Spec v0.6 PASS3 Corrected
-Tests run: 39
-Passed: 39
-Failures/errors: 0
-Success: True
-
-All deterministic validation tests passed.

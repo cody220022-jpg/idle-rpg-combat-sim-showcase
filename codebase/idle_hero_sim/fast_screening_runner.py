@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
 from collections import Counter
@@ -6,6 +6,7 @@ from concurrent.futures import ProcessPoolExecutor
 import csv
 import json
 from math import comb
+import sys
 import time
 from pathlib import Path
 from array import array
@@ -13,8 +14,15 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import combinations
 
-from .config import MODULE_PCTS
-from .fast_numba_core import combined_team_workspace, fill_combined_team_workspace, numba_team_arrays, simulate_numba_screening_summary
+from .config import MODULE_PCTS, SCREENING_THRESHOLDS
+from .fast_numba_core import (
+    combined_team_workspace,
+    fill_combined_team_workspace,
+    numba_team_arrays,
+    simulate_numba_screening_range,
+    simulate_numba_screening_summary,
+    stacked_screening_pools,
+)
 from .fast_numba_runner import (
     DEFAULT_WORKERS,
     NUMBA_SIM_VERSION,
@@ -24,7 +32,8 @@ from .fast_numba_runner import (
     warm_numba,
 )
 from .fast_packet_runner import DEFAULT_MAX_TICKS
-from .packet_runner import ACTIVE_MODULES, TEAM_FIELDS, team_catalog_rows, write_csv
+from .packet_runner import ACTIVE_MODULES, TEAM_FIELDS, guard_large_run, team_catalog_rows, validate_module_registry, write_csv
+from .run_reports import write_run_reports, write_schema_catalog
 
 SCREENING_SIM_VERSION = f"{NUMBA_SIM_VERSION}_screening_v001"
 COMPACT_BATTLE_FIELDS = [
@@ -56,6 +65,15 @@ TEAM_SUMMARY_FIELDS = [
     "tick_cap_count",
     "win_rate",
     "average_ticks",
+    # F7a (ruled 2026-07-16): restore the over-cut attack/defense split and
+    # role_shell — appended so existing column positions are unchanged.
+    "attack_wins",
+    "attack_rows",
+    "attack_win_rate",
+    "defense_wins",
+    "defense_rows",
+    "defense_win_rate",
+    "role_shell",
 ]
 MODULE_SUMMARY_FIELDS = [
     "packet_name",
@@ -92,20 +110,11 @@ TARGETED_FOLLOWUP_FIELDS = [
     "recommended_packet",
     "recommended_diagnostic_mode",
 ]
-MATCHUP_OUTLIER_FIELDS = [
-    "packet_name",
-    "battle_index",
-    "defender_team_id",
-    "attacker_team_id",
-    "raw_outcome",
-    "arena_outcome",
-    "tick_count",
-    "tick_cap_reached",
-    "defender_hp_remaining",
-    "attacker_hp_remaining",
-    "outlier_reason",
-    "severity",
-]
+# MATCHUP_OUTLIER_FIELDS DELETED 2026-07-16 (remediation item 12b, ruling
+# item-11/F4 scope): the matchup_outliers.csv writer was removed long ago and
+# the constant fed nothing. The outlier ACCUMULATION machinery
+# (matchup_outlier_row / trim_outliers / add_outlier / outlier_followup_rows)
+# stays - it feeds targeted-followup rows, which ARE written.
 PERF_FIELDS = [
     "stage",
     "seconds",
@@ -114,13 +123,17 @@ PERF_FIELDS = [
     "notes",
 ]
 
-DOMINANCE_WIN_RATE = 0.70
-UNDERPERFORM_WIN_RATE = 0.30
-STALL_TICK_CAP_RATE = 0.20
-NO_COUNTER_RATE = 0.05
-LOW_COUNTER_RATE = 0.15
-OUTLIER_HP_MARGIN = 0.80
-OUTLIER_OUTPUT_LIMIT = 5000
+# F6 (OUT-024, ruled 2026-07-16): threshold VALUES live in config.py
+# (SCREENING_THRESHOLDS) and are recorded in every screening config snapshot;
+# these module names remain the single in-runner read points.
+DOMINANCE_WIN_RATE = SCREENING_THRESHOLDS["dominance_win_rate"]
+UNDERPERFORM_WIN_RATE = SCREENING_THRESHOLDS["underperform_win_rate"]
+STALL_TICK_CAP_RATE = SCREENING_THRESHOLDS["stall_tick_cap_rate"]
+NO_COUNTER_RATE = SCREENING_THRESHOLDS["no_counter_rate"]
+LOW_COUNTER_RATE = SCREENING_THRESHOLDS["low_counter_rate"]
+OUTLIER_HP_MARGIN = SCREENING_THRESHOLDS["outlier_hp_margin"]
+LONG_BATTLE_TICK_FACTOR = SCREENING_THRESHOLDS["long_battle_tick_factor"]
+OUTLIER_OUTPUT_LIMIT = SCREENING_THRESHOLDS["outlier_output_limit"]
 OUTLIER_TRIM_LIMIT = OUTLIER_OUTPUT_LIMIT * 2
 PSEUDO_BENCHMARK_WARNING = "PERFORMANCE-ONLY. NOT BALANCE-VALID. USES DUPLICATED / RE-LABELED EXISTING MODULES."
 
@@ -204,6 +217,7 @@ def pseudo_module_registry() -> tuple[PseudoBenchmarkModule, ...]:
         )
         for base_module in ACTIVE_MODULES
     )
+    duplicate_count = PSEUDO_MODULE_COUNT_MAX - len(originals)
     duplicates = tuple(
         PseudoBenchmarkModule(
             label=label,
@@ -212,7 +226,9 @@ def pseudo_module_registry() -> tuple[PseudoBenchmarkModule, ...]:
             is_duplicate=True,
             duplicate_sequence_index=index,
         )
-        for index, (label, base_module) in enumerate(PSEUDO_DUPLICATE_SPECS, start=1)
+        for index, (label, base_module) in enumerate(
+            PSEUDO_DUPLICATE_SPECS[:duplicate_count], start=1
+        )
     )
     registry = originals + duplicates
     validate_pseudo_module_registry(registry)
@@ -242,8 +258,8 @@ def validate_pseudo_module_registry(registry: tuple[PseudoBenchmarkModule, ...])
     duplicate_indexes = [module.duplicate_sequence_index for module in registry if module.is_duplicate]
     if duplicate_indexes != list(range(1, len(duplicate_indexes) + 1)):
         raise ValueError("duplicate pseudo module sequence indexes must be unique and contiguous")
-    if any(count > 3 for count in base_counts.values()):
-        raise ValueError("pseudo module registry contains a base module more than three times total")
+    if any(count > 2 for count in base_counts.values()):
+        raise ValueError("pseudo module registry contains a base module more than two times total")
 
 
 def pseudo_module_metadata(module: PseudoBenchmarkModule) -> dict:
@@ -263,7 +279,7 @@ def pseudo_benchmark_modules(pseudo_module_count: int) -> list[PseudoBenchmarkMo
             f"pseudo_module_count must be {PSEUDO_MODULE_COUNT_MIN} through {PSEUDO_MODULE_COUNT_MAX}"
         )
     modules = list(pseudo_module_registry()[:pseudo_module_count])
-    max_copies = 2 if pseudo_module_count <= 18 else 3
+    max_copies = 2
     base_counts = Counter(module.base_module for module in modules)
     if any(count > max_copies for count in base_counts.values()):
         raise ValueError(
@@ -322,16 +338,21 @@ def screening_config_snapshot(max_ticks: int, batch_size: int, compact_rows: boo
     snapshot["compact_battle_results"] = compact_rows
     snapshot["full_diagnostic_rows_included"] = False
     snapshot["flagged_replay_jsonl_included"] = False
+    # F6 (OUT-024): every screening threshold is part of the receipt (and thus
+    # the config hash), so threshold changes can never masquerade as same-run.
+    snapshot["screening_thresholds"] = dict(SCREENING_THRESHOLDS)
     return snapshot
 
 
 def write_config_snapshot(output_dir: Path, max_ticks: int, batch_size: int, compact_rows: bool) -> str:
+    """Write the receipt files; return the COMBAT hash for row stamping."""
     snapshot = screening_config_snapshot(max_ticks=max_ticks, batch_size=batch_size, compact_rows=compact_rows)
     digest = snapshot_hash(snapshot)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "config_snapshot.json").write_text(json.dumps(snapshot, indent=2) + "\n")
     (output_dir / "config_snapshot_hash.txt").write_text(digest + "\n")
-    return digest
+    (output_dir / "combat_hash.txt").write_text(snapshot["combat_hash"] + "\n")
+    return snapshot["combat_hash"]
 
 
 def append_value_batch(path: Path, rows: list[list], fields: list[str], append: bool) -> float:
@@ -393,7 +414,7 @@ def compact_flag(tick_cap: int, tick: int, defender_hp_pct: float, attacker_hp_p
     flags = []
     if tick_cap:
         flags.append("TICK_CAP")
-    if tick >= int(max_ticks * 0.90):
+    if tick >= int(max_ticks * LONG_BATTLE_TICK_FACTOR):
         flags.append("LONG_BATTLE")
     if abs(defender_hp_pct - attacker_hp_pct) >= OUTLIER_HP_MARGIN:
         flags.append("EXTREME_HP_MARGIN")
@@ -551,7 +572,7 @@ class CompactScreeningSummary:
         self.rows_processed += 1
         if tick_cap:
             self.add_outlier(compact_row, "tick_cap", 100.0)
-        elif tick >= int(self.max_ticks * 0.90):
+        elif tick >= int(self.max_ticks * LONG_BATTLE_TICK_FACTOR):
             self.add_outlier(compact_row, "long_battle", tick / self.max_ticks * 80.0)
         elif abs(hp_a_pct - hp_b_pct) >= OUTLIER_HP_MARGIN:
             self.add_outlier(compact_row, "extreme_hp_margin", abs(hp_a_pct - hp_b_pct) * 60.0)
@@ -604,6 +625,13 @@ class CompactScreeningSummary:
                     "tick_cap_count": self.tick_cap_count[idx],
                     "win_rate": pct(total_wins, self.total_battles[idx]),
                     "average_ticks": avg(self.tick_sum[idx], self.total_battles[idx]),
+                    "attack_wins": self.attack_wins[idx],
+                    "attack_rows": self.attack_battles[idx],
+                    "attack_win_rate": pct(self.attack_wins[idx], self.attack_battles[idx]),
+                    "defense_wins": self.defense_wins[idx],
+                    "defense_rows": self.defense_battles[idx],
+                    "defense_win_rate": pct(self.defense_wins[idx], self.defense_battles[idx]),
+                    "role_shell": team.role_shell,
                 }
             )
         return rows
@@ -667,6 +695,10 @@ def blank_team_stats(team) -> dict:
         "team": team,
         "battles": 0,
         "wins": 0,
+        "attack_battles": 0,
+        "attack_wins": 0,
+        "defense_battles": 0,
+        "defense_wins": 0,
         "tick_cap_count": 0,
         "tick_sum": 0.0,
     }
@@ -686,6 +718,14 @@ def update_team_stats(
 ):
     row = stats[team_id]
     row["battles"] += 1
+    if role == "attack":
+        row["attack_battles"] += 1
+        if won:
+            row["attack_wins"] += 1
+    else:
+        row["defense_battles"] += 1
+        if won:
+            row["defense_wins"] += 1
     if won:
         row["wins"] += 1
     row["tick_cap_count"] += tick_cap
@@ -703,6 +743,10 @@ def blank_range_payload(start_row: int, end_row: int, team_count: int) -> dict:
         "tick_sum": 0.0,
         "team_battles": array("q", [0]) * team_count,
         "team_wins": array("q", [0]) * team_count,
+        "team_attack_battles": array("q", [0]) * team_count,
+        "team_attack_wins": array("q", [0]) * team_count,
+        "team_defense_battles": array("q", [0]) * team_count,
+        "team_defense_wins": array("q", [0]) * team_count,
         "team_tick_cap_count": array("q", [0]) * team_count,
         "team_tick_sum": array("d", [0.0]) * team_count,
         "worker_setup_seconds": 0.0,
@@ -710,8 +754,16 @@ def blank_range_payload(start_row: int, end_row: int, team_count: int) -> dict:
     }
 
 
-def update_range_team(payload: dict, team_idx: int, won: bool, tick_cap: int, tick: int):
+def update_range_team(payload: dict, team_idx: int, role: str, won: bool, tick_cap: int, tick: int):
     payload["team_battles"][team_idx] += 1
+    if role == "attack":
+        payload["team_attack_battles"][team_idx] += 1
+        if won:
+            payload["team_attack_wins"][team_idx] += 1
+    else:
+        payload["team_defense_battles"][team_idx] += 1
+        if won:
+            payload["team_defense_wins"][team_idx] += 1
     if won:
         payload["team_wins"][team_idx] += 1
     payload["team_tick_cap_count"][team_idx] += tick_cap
@@ -730,29 +782,36 @@ def simulate_screening_row_range(
     if start_row < 0 or end_row < start_row or end_row > total_rows:
         raise ValueError(f"invalid screening row range [{start_row}, {end_row}) for {total_rows} rows")
 
-    payload = blank_range_payload(start_row, end_row, team_count)
-    workspace = combined_team_workspace(len(teams[0].modules))
-    range_started = time.perf_counter()
-    for row_index in range(start_row, end_row):
-        defender_idx = row_index // team_count
-        attacker_idx = row_index % team_count
-        fill_combined_team_workspace(workspace, arrays[defender_idx], arrays[attacker_idx])
-        tick, alive_a_raw, alive_b_raw, _hp_a_raw, _hp_b_raw = simulate_numba_screening_summary(*workspace[:2], max_ticks, *workspace[3:])
-        alive_a = int(alive_a_raw)
-        alive_b = int(alive_b_raw)
-        _, _, arena_outcome, _, tick_cap = outcome_from_alive(alive_a, alive_b)
-        defender_won = arena_outcome == "defender_hold"
-        attacker_won = arena_outcome == "attacker_clear"
-        tick_int = int(tick)
+    team_size = len(teams[0].modules)
+    for team in teams:
+        if len(team.modules) != team_size:
+            raise ValueError("screening range kernel requires a uniform team size across the team list")
 
-        update_range_team(payload, defender_idx, defender_won, tick_cap, tick_int)
-        update_range_team(payload, attacker_idx, attacker_won, tick_cap, tick_int)
-        payload["tick_cap_rows"] += tick_cap
-        payload["attacker_clears"] += int(attacker_won)
-        payload["defender_holds"] += int(defender_won)
-        payload["tick_sum"] += tick_int
-        payload["rows_processed"] += 1
+    payload = blank_range_payload(start_row, end_row, team_count)
+    pools = stacked_screening_pools(arrays, team_size)
+    range_started = time.perf_counter()
+    (
+        rows_processed, attacker_clears, defender_holds, tick_cap_rows, tick_sum_total,
+        team_battles, team_wins, team_attack_battles, team_attack_wins,
+        team_defense_battles, team_defense_wins, team_tick_cap_count, team_tick_sum,
+    ) = simulate_numba_screening_range(team_count, team_size, max_ticks, start_row, end_row, *pools)
     payload["range_execution_seconds"] = time.perf_counter() - range_started
+    payload["rows_processed"] = int(rows_processed)
+    payload["attacker_clears"] = int(attacker_clears)
+    payload["defender_holds"] = int(defender_holds)
+    payload["tick_cap_rows"] = int(tick_cap_rows)
+    # tick sums are integer totals well under 2**53, so the float conversion is
+    # exact and matches the per-battle incremental float fold bit-for-bit.
+    payload["tick_sum"] = float(tick_sum_total)
+    for idx in range(team_count):
+        payload["team_battles"][idx] = int(team_battles[idx])
+        payload["team_wins"][idx] = int(team_wins[idx])
+        payload["team_attack_battles"][idx] = int(team_attack_battles[idx])
+        payload["team_attack_wins"][idx] = int(team_attack_wins[idx])
+        payload["team_defense_battles"][idx] = int(team_defense_battles[idx])
+        payload["team_defense_wins"][idx] = int(team_defense_wins[idx])
+        payload["team_tick_cap_count"][idx] = int(team_tick_cap_count[idx])
+        payload["team_tick_sum"][idx] = float(team_tick_sum[idx])
     return payload
 
 
@@ -802,6 +861,10 @@ def reduce_screening_range_payloads(payloads: list[dict], team_count: int, total
         for idx in range(team_count):
             combined["team_battles"][idx] += int(payload["team_battles"][idx])
             combined["team_wins"][idx] += int(payload["team_wins"][idx])
+            combined["team_attack_battles"][idx] += int(payload["team_attack_battles"][idx])
+            combined["team_attack_wins"][idx] += int(payload["team_attack_wins"][idx])
+            combined["team_defense_battles"][idx] += int(payload["team_defense_battles"][idx])
+            combined["team_defense_wins"][idx] += int(payload["team_defense_wins"][idx])
             combined["team_tick_cap_count"][idx] += int(payload["team_tick_cap_count"][idx])
             combined["team_tick_sum"][idx] += float(payload["team_tick_sum"][idx])
     if expected_start != total_rows:
@@ -842,6 +905,10 @@ def team_summary_rows_from_range_payload(packet: str, teams: list, payload: dict
         battles = int(payload["team_battles"][idx])
         wins = int(payload["team_wins"][idx])
         losses = battles - wins
+        attack_rows = int(payload["team_attack_battles"][idx])
+        attack_wins = int(payload["team_attack_wins"][idx])
+        defense_rows = int(payload["team_defense_battles"][idx])
+        defense_wins = int(payload["team_defense_wins"][idx])
         rows.append(
             {
                 "packet_name": packet,
@@ -853,6 +920,13 @@ def team_summary_rows_from_range_payload(packet: str, teams: list, payload: dict
                 "tick_cap_count": int(payload["team_tick_cap_count"][idx]),
                 "win_rate": pct(wins, battles),
                 "average_ticks": avg(float(payload["team_tick_sum"][idx]), battles),
+                "attack_wins": attack_wins,
+                "attack_rows": attack_rows,
+                "attack_win_rate": pct(attack_wins, attack_rows),
+                "defense_wins": defense_wins,
+                "defense_rows": defense_rows,
+                "defense_win_rate": pct(defense_wins, defense_rows),
+                "role_shell": team.role_shell,
             }
         )
     return rows
@@ -891,6 +965,13 @@ def team_summary_rows(packet: str, stats: dict) -> list[dict]:
                 "tick_cap_count": row["tick_cap_count"],
                 "win_rate": pct(row["wins"], row["battles"]),
                 "average_ticks": avg(row["tick_sum"], row["battles"]),
+                "attack_wins": row["attack_wins"],
+                "attack_rows": row["attack_battles"],
+                "attack_win_rate": pct(row["attack_wins"], row["attack_battles"]),
+                "defense_wins": row["defense_wins"],
+                "defense_rows": row["defense_battles"],
+                "defense_win_rate": pct(row["defense_wins"], row["defense_battles"]),
+                "role_shell": team.role_shell,
             }
         )
     return rows
@@ -925,34 +1006,11 @@ def module_summary_rows(packet: str, teams: list, team_rows: list[dict], module_
     return rows
 
 
-def problem_flag_rows(packet: str, team_rows: list[dict]) -> list[dict]:
-    rows = []
-    for row in team_rows:
-        checks = [
-            ("DOMINANT_TEAM", row["dominance_flag"], "overall_win_rate", row["overall_win_rate"], DOMINANCE_WIN_RATE),
-            ("NO_COUNTER_TEAM", row["no_counter_flag"], "unique_counter_count", row["unique_counter_count"], 1),
-            ("LOW_COUNTER_TEAM", row["low_counter_flag"], "counter_rate", row["counter_rate"], LOW_COUNTER_RATE),
-            ("STALL_TEAM", row["stall_flag"], "tick_cap_rate", row["tick_cap_rate"], STALL_TICK_CAP_RATE),
-            ("HIGH_TICK_CAP_TEAM", int(float(row["tick_cap_rate"]) >= STALL_TICK_CAP_RATE), "tick_cap_rate", row["tick_cap_rate"], STALL_TICK_CAP_RATE),
-            ("UNDERPERFORMING_TEAM", int(float(row["overall_win_rate"]) <= UNDERPERFORM_WIN_RATE), "overall_win_rate", row["overall_win_rate"], UNDERPERFORM_WIN_RATE),
-        ]
-        for flag_type, active, metric, value, threshold in checks:
-            if not int(active):
-                continue
-            rows.append(
-                {
-                    "packet_name": packet,
-                    "flag_type": flag_type,
-                    "severity": row["severity_score"],
-                    "team_id": row["team_id"],
-                    "evidence_metric": metric,
-                    "evidence_value": value,
-                    "threshold": threshold,
-                    "recommended_followup": row["recommended_followup"],
-                }
-            )
-    rows.sort(key=lambda item: (-float(item["severity"]), item["flag_type"], item["team_id"]))
-    return rows
+# problem_flag_rows() DELETED 2026-07-16 (Cody ruling F4, remediation item 11):
+# it was dead code - never called by any runner, never written to any file
+# (OUT-011 audit finding). The FLAGS AUTHORITY is the Mode-2 team-aggregate
+# flags machinery (team_aggregate_flags.py); checklist OUT-011 carries the
+# superseded note.
 
 
 def targeted_followup_rows(packet: str, team_rows: list[dict], stats: dict, team_by_id: dict[str, object], outliers: list[dict]) -> list[dict]:
@@ -1060,9 +1118,13 @@ def run_screening(
     max_benchmark_rows: int | None = None,
     pseudo_module_count: int = 0,
     team_size: int = 5,
+    allow_large_run: bool = False,
+    progress_every: int = 100_000,
 ) -> dict:
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
+    if progress_every < 0:
+        raise ValueError("progress_every must be >= 0")
     if aggregation_mode not in {"legacy", "compact"}:
         raise ValueError("aggregation_mode must be 'legacy' or 'compact'")
     if chunk_size < 0:
@@ -1084,6 +1146,7 @@ def run_screening(
             raise ValueError("--aggregation-chunk-size is not supported in multiprocessing mode in this checkpoint")
     parent_setup_started = time.perf_counter()
     output_dir.mkdir(parents=True, exist_ok=True)
+    validate_module_registry()  # MOD-020 (ruled 16a)
     config_hash = write_config_snapshot(output_dir, max_ticks=max_ticks, batch_size=batch_size, compact_rows=compact_rows)
     teams, arrays = screening_team_arrays(packet, pseudo_module_count=pseudo_module_count, team_size=team_size)
     team_max_hp = [float(sum(team_arrays[0])) for team_arrays in arrays]
@@ -1105,12 +1168,17 @@ def run_screening(
         "pseudo_modules": [pseudo_module_metadata(module) for module in pseudo_modules],
     }
     parent_setup_seconds = time.perf_counter() - parent_setup_started
+    guard_large_run(rows_to_run, allow_large_run)  # PKT-022 (ruled F1)
     compile_seconds = warm_numba("1v1", max_ticks=max_ticks) if warmup and pseudo_module_count else warm_numba(packet, max_ticks=max_ticks) if warmup else 0.0
     if warmup:
         warm_workspace = combined_team_workspace(len(teams[0].modules))
         fill_combined_team_workspace(warm_workspace, arrays[0], arrays[0])
         started_compile = time.perf_counter()
         simulate_numba_screening_summary(*warm_workspace[:2], max_ticks, *warm_workspace[3:])
+        compile_seconds += time.perf_counter() - started_compile
+        warm_pools = stacked_screening_pools(arrays[:1], len(teams[0].modules))
+        started_compile = time.perf_counter()
+        simulate_numba_screening_range(1, len(teams[0].modules), max_ticks, 0, 1, *warm_pools)
         compile_seconds += time.perf_counter() - started_compile
 
     stats = {team.team_id: blank_team_stats(team) for team in teams} if aggregation_mode == "legacy" else None
@@ -1242,6 +1310,10 @@ def run_screening(
                         compact_write_seconds += append_value_batch(compact_path, compact_batch, COMPACT_BATTLE_FIELDS, compact_append)
                         compact_append = True
                         compact_batch.clear()
+                # A7 (PKT-011, ruled 2026-07-16): serial screening progress.
+                if progress_every and battle_index % progress_every == 0:
+                    elapsed_so_far = max(time.perf_counter() - started, 1e-9)
+                    print(f"[fast_screening_runner] {packet}: {battle_index} rows in {elapsed_so_far:.1f}s ({battle_index / elapsed_so_far:.1f} rows/s)", file=sys.stderr, flush=True)
                 battle_index += 1
             if stop:
                 break
@@ -1381,21 +1453,10 @@ def run_screening(
         "\n".join(packet_integrity_lines)
         + "\n"
     )
-    recommendation = "GREEN: screening output generated and structurally complete." if rows_processed == rows_to_run else "RED: row count mismatch."
-    if pseudo_module_count:
-        recommendation = f"{recommendation} PERFORMANCE-ONLY; not balance-valid."
-    (output_dir / "final_recommendation.md").write_text(
-        "\n".join(
-            [
-                "# Final Recommendation",
-                "",
-                recommendation,
-                "",
-        PSEUDO_BENCHMARK_WARNING if pseudo_module_count else "Use this output for broad screening only. Run targeted full-output diagnostics separately before making balance changes.",
-            ]
-        )
-        + "\n"
-    )
+    # final_recommendation.md RETIRED 2026-07-16 (A1 ruling, item 12c): its
+    # GREEN/RED line moved into the shared F7f technical_run_status.md written
+    # below; a file named "recommendation" implied balance advice screening
+    # must never give.
     perf_rows = [
         {"stage": "total_screening_run", "seconds": round(elapsed, 6), "rows": rows_processed, "rows_per_second": safe_rate(rows_processed, elapsed), "notes": "compile warmup excluded"},
         {"stage": "parent_setup_before_warmup", "seconds": round(parent_setup_seconds, 6), "rows": 0, "rows_per_second": 0.0, "notes": "config snapshot, teams, arrays, and catalog before Numba warmup"},
@@ -1414,6 +1475,28 @@ def run_screening(
         {"stage": "total_warm_elapsed", "seconds": round(elapsed, 6), "rows": rows_processed, "rows_per_second": safe_rate(rows_processed, elapsed), "notes": "same interval as elapsed_seconds_warm"},
     ]
     write_dict_csv(output_dir / "performance_summary.csv", perf_rows, PERF_FIELDS)
+    # F7f shared wrapper (packet_<p>_integrity_summary.json + technical_run_status.md)
+    # + A4 capped-run label + A5 schema catalog. The screening-specific lean
+    # reports above stay; the wrapper gives every mode the SAME status contract.
+    write_run_reports(
+        output_dir,
+        packet,
+        mode="screening runner (Mode 1)",
+        expected_rows=rows_to_run,
+        rows_written=rows_processed,
+        combat_hash=config_hash,
+        capped=range_limited,
+        performance_only=bool(pseudo_module_count),
+        tick_cap_rows=tick_cap_rows,
+    )
+    catalog_tables = {
+        "team_summary.csv": TEAM_SUMMARY_FIELDS,
+        "module_summary.csv": MODULE_SUMMARY_FIELDS,
+        "performance_summary.csv": PERF_FIELDS,
+    }
+    if compact_rows:
+        catalog_tables["compact_battle_results.csv"] = COMPACT_BATTLE_FIELDS
+    write_schema_catalog(output_dir, catalog_tables, mode="screening runner (Mode 1)")
     return run_summary
 
 
@@ -1439,8 +1522,10 @@ def parse_team_sizes(value: str) -> tuple[int, ...]:
 
 
 def exact_pseudo_packet_metadata(pseudo_module_count: int, team_sizes: tuple[int, ...]) -> dict:
-    if pseudo_module_count < 1:
-        raise ValueError("pseudo_module_count must be >= 1")
+    if pseudo_module_count < PSEUDO_MODULE_COUNT_MIN or pseudo_module_count > PSEUDO_MODULE_COUNT_MAX:
+        raise ValueError(
+            f"pseudo_module_count must be {PSEUDO_MODULE_COUNT_MIN} through {PSEUDO_MODULE_COUNT_MAX}"
+        )
     if max(team_sizes) > pseudo_module_count:
         raise ValueError("team_size cannot exceed pseudo_module_count")
     pseudo_modules = pseudo_benchmark_modules(pseudo_module_count)
@@ -1518,6 +1603,7 @@ def run_exact_pseudo_packet(
     collect_timing: bool = False,
     execution_mode: str = "serial",
     workers: int = 1,
+    allow_large_run: bool = False,
 ) -> dict:
     if execution_mode == "serial" and workers != 1:
         raise ValueError("exact pseudo serial execution requires workers=1")
@@ -1547,6 +1633,7 @@ def run_exact_pseudo_packet(
             max_benchmark_rows=None,
             pseudo_module_count=pseudo_module_count,
             team_size=team_size,
+            allow_large_run=allow_large_run,
         )
         actual_rows = int(summary["rows_processed"])
         if actual_rows != expected_rows:
@@ -1665,6 +1752,8 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--all-team-sizes", action="store_true", help="Build metadata for an exact pseudo packet across team sizes 1v1 through 5v5.")
     parser.add_argument("--metadata-only", action="store_true", help="Write pseudo packet metadata without running screening battles.")
     parser.add_argument("--max-benchmark-rows", type=int)
+    parser.add_argument("--allow-large-run", action="store_true", help="Explicitly permit runs above the PKT-022 large-run row threshold")
+    parser.add_argument("--progress-every", type=int, default=100_000, help="Print serial-loop progress every N rows (A7); 0 disables progress")
     args = parser.parse_args(argv)
     if args.mode == "dry-run":
         run_dry(args.output_dir, max_ticks=args.max_ticks, batch_size=args.batch_size)
@@ -1682,6 +1771,8 @@ def main(argv: list[str] | None = None):
             chunk_size=args.aggregation_chunk_size,
             execution_mode=args.execution_mode,
             workers=args.workers,
+            allow_large_run=args.allow_large_run,
+            progress_every=args.progress_every,
         )
         print(json.dumps(summary, indent=2))
     else:
@@ -1705,6 +1796,7 @@ def main(argv: list[str] | None = None):
                 collect_timing=args.collect_timing,
                 execution_mode=args.execution_mode,
                 workers=args.workers,
+                allow_large_run=args.allow_large_run,
             )
             print(json.dumps(summary, indent=2))
             return
@@ -1725,6 +1817,8 @@ def main(argv: list[str] | None = None):
             max_benchmark_rows=args.max_benchmark_rows,
             pseudo_module_count=args.benchmark_pseudo_modules,
             team_size=args.team_size,
+            allow_large_run=args.allow_large_run,
+            progress_every=args.progress_every,
         )
         print(json.dumps(summary, indent=2))
 

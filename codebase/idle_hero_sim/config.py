@@ -5,13 +5,55 @@ from .models import Skill, UnitTemplate
 SPEC_VERSION = 'Phase 6 Step 4 Generic Module Family Interaction Test Spec v0.6 PASS3 Corrected'
 
 CORE_BUDGET = 2623.401
-STAT_WEIGHTS = {'HP':1.0,'ATK':30.0,'DEF':30.0,'Speed':15.0}
+STAT_WEIGHTS = {'HP':1.0,'ATK':18.0,'DEF':30.0,'Speed':15.0}
 BUFF_PCT = 0.15
 BUFF_DURATION = 5
 DOT_DURATION = 3
 DOT_MULT = 0.20
 NORMAL_SHIELD_DURATION = 5
 COOLDOWN = 5
+# DMG-003 basic attack multiplier. Recorded here for the config snapshot
+# (OUT-006); the four engines currently carry the literal 0.80 inline.
+BASIC_ATTACK_MULT = 0.80
+
+# MOD-001 (ruled 16a, 2026-07-16): stable numeric module identity. Order is
+# LOCKED (MODULE_PCTS insertion order); IDs must never be renumbered — shield
+# and effect identity keys derive from them (module_id * 3 + skill slot).
+MODULE_IDS = {
+    'Basic Tank': 0,
+    'Basic DPS': 1,
+    'Basic Support': 2,
+    'DEF Shield Taunt Tank': 3,
+    'HP Shield Tank': 4,
+    'Fast Taunt Tank': 5,
+    'Single-Target Burst DPS': 6,
+    'DoT DPS': 7,
+    'Speed DPS': 8,
+    'High-ATK Healer': 9,
+    'Shield/HoT Support': 10,
+}
+
+SKILL_SLOT_IDS = {'s1': 0, 's2': 1, 'ult': 2}
+
+# F6 (OUT-024, ruled 2026-07-16): screening analysis thresholds live in config
+# and are recorded in every screening config snapshot. Analysis-layer only -
+# NOT combat rules, so they ride config_hash, never combat_hash.
+SCREENING_THRESHOLDS = {
+    'dominance_win_rate': 0.70,
+    'underperform_win_rate': 0.30,
+    'stall_tick_cap_rate': 0.20,
+    'no_counter_rate': 0.05,
+    'low_counter_rate': 0.15,
+    'outlier_hp_margin': 0.80,
+    'long_battle_tick_factor': 0.90,
+    'outlier_output_limit': 5000,
+}
+
+
+def skill_identity(module: str, skill_key: str) -> int:
+    """MOD-019/EFF-001/DMG-008 identity: unique per (module, skill slot)."""
+    return MODULE_IDS[module] * 3 + SKILL_SLOT_IDS[skill_key]
+
 
 MODULE_PCTS = {
     'Basic Tank': ('Tank',36,23,16,25),
@@ -66,9 +108,9 @@ SKILLSETS = {
         S('ult','HP Shield Tank Ult - Team HP Shield', target_rule='all_allies', shield_kind='hp', shield_mult=0.10, shield_duration=None),
     ],
     'Fast Taunt Tank': [
-        S('s1','Fast Taunt Tank S1 - Taunt Strike', damage_mult=1.20, damage_type='single', target_rule='highest_atk_enemy', applies_taunt=True, taunt_duration=2),
-        S('s2','Fast Taunt Tank S2 - Fastest Enemy Taunt Strike', damage_mult=1.20, damage_type='single', target_rule='highest_speed_enemy', applies_taunt=True, taunt_duration=2),
-        S('ult','Fast Taunt Tank Ult - Full AoE + DEF Debuff', damage_mult=1.20, damage_type='full_aoe', target_rule='all_enemies', def_debuff=True, buff_duration=BUFF_DURATION),
+        S('s1','Fast Taunt Tank S1 - Taunt Strike', damage_mult=0.70, damage_type='single', target_rule='highest_atk_enemy', applies_taunt=True, taunt_duration=2),
+        S('s2','Fast Taunt Tank S2 - Fastest Enemy Taunt Strike', damage_mult=0.70, damage_type='single', target_rule='highest_speed_enemy', applies_taunt=True, taunt_duration=2),
+        S('ult','Fast Taunt Tank Ult - Full AoE + DEF Debuff', damage_mult=0.90, damage_type='full_aoe', target_rule='all_enemies', def_debuff=True, buff_duration=BUFF_DURATION),
     ],
     'Single-Target Burst DPS': [
         S('s1','Burst DPS S1 - Single Target', damage_mult=1.70, damage_type='single', target_rule='default'),

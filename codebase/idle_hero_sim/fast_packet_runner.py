@@ -1,4 +1,4 @@
-from __future__ import annotations
+﻿from __future__ import annotations
 
 import argparse
 import csv
@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Iterable
 
 from .config import MODULE_PCTS, SKILLSETS, SPEC_VERSION, make_template
+from .config_provenance import combat_config, combat_hash_of, config_hash_of, provenance
 from .fast_engine import FastBattleEngine, fast_unit_spec
 from .packet_runner import (
     ACTIVE_MODULES,
@@ -36,14 +37,20 @@ from .packet_runner import (
     packet_pairs,
     packet_teams,
     pure_duplicate_control_team,
+    guard_large_run,
+    structural_combat_config,
     team_catalog_rows,
+    validate_module_registry,
     write_csv,
 )
+from .run_reports import DEFAULT_MAX_FLAGGED_REPLAYS, FlaggedReplayWriter, write_run_reports, write_schema_catalog
 
 FAST_SIM_VERSION = "fast_simulator_v001"
 DEFAULT_MAX_TICKS = 500
 PARITY_MAX_TICKS = 1000
-DEFAULT_WORKERS = 8
+# L6 (ruled 2026-07-16): workers default 1 everywhere for now; future default
+# becomes packet-size- and ladder-driven once benching completes.
+DEFAULT_WORKERS = 1
 SOURCE_VERSION_LABEL = "fast_simulator_rule_checklist_v005.md"
 CODE_VERSION_LABEL = f"{SPEC_VERSION} / {FAST_SIM_VERSION}"
 
@@ -73,14 +80,21 @@ def interpret_result(engine: FastBattleEngine) -> dict[str, str | int | float]:
         raw_outcome = "mutual_elimination"
         raw_winner_side = ""
 
+    max_hp_a = sum(engine.max_hp[idx] for idx in range(len(engine.ids)) if engine.teams[idx] == "A")
+    max_hp_b = sum(engine.max_hp[idx] for idx in range(len(engine.ids)) if engine.teams[idx] == "B")
+    hp_a = sum(engine.hp[idx] for idx in alive_a)
+    hp_b = sum(engine.hp[idx] for idx in alive_b)
     return {
         "raw_outcome": raw_outcome,
         "raw_winner_side": raw_winner_side,
         "tick_cap_reached": int(raw_outcome == "tick_cap_unresolved"),
         "team_a_alive": len(alive_a),
         "team_b_alive": len(alive_b),
-        "team_a_hp_remaining": round(sum(engine.hp[idx] for idx in alive_a), 6),
-        "team_b_hp_remaining": round(sum(engine.hp[idx] for idx in alive_b), 6),
+        "team_a_hp_remaining": _rint2(hp_a),
+        "team_b_hp_remaining": _rint2(hp_b),
+        # F7d: percentage of the side's total starting HP still standing.
+        "team_a_hp_remaining_pct": round(hp_a / max_hp_a, 6) if max_hp_a else 0.0,
+        "team_b_hp_remaining_pct": round(hp_b / max_hp_b, 6) if max_hp_b else 0.0,
     }
 
 
@@ -93,6 +107,9 @@ def metric_value(engine: FastBattleEngine, unit_id: str, field: str) -> int | fl
         return sum(metrics.target_counts.get(unit_id, {}).values())
     if field == "unique_targets":
         return len(metrics.target_counts.get(unit_id, {}))
+    if field == "damage_prevented_total":
+        # D6 derived: own shields' absorption + own DEF prevention.
+        return metrics.damage_absorbed_by_shield.get(unit_id, 0) + metrics.damage_prevented_by_def.get(unit_id, 0)
     return getattr(metrics, field).get(unit_id, 0)
 
 
@@ -108,11 +125,21 @@ def side_metric_totals(engine: FastBattleEngine, side: str) -> dict[str, int | f
             rows[field] = sum(sum(metrics.target_counts.get(unit_id, {}).values()) for unit_id in unit_ids)
         elif field == "unique_targets":
             rows[field] = sum(len(metrics.target_counts.get(unit_id, {})) for unit_id in unit_ids)
+        elif field == "damage_prevented_total":
+            rows[field] = sum(
+                metrics.damage_absorbed_by_shield.get(unit_id, 0) + metrics.damage_prevented_by_def.get(unit_id, 0)
+                for unit_id in unit_ids
+            )
         else:
             metric = getattr(metrics, field)
             rows[field] = sum(metric[unit_id] for unit_id in unit_ids)
     rows["death_count"] = sum(1 for death in engine.metrics.deaths if engine.teams[engine.id_to_idx[death["unit"]]] == side)
     return rows
+
+
+def _rint2(value):
+    from .binary_unit_metrics import rint_hundredths
+    return rint_hundredths(value)
 
 
 def side_metric_columns(engine: FastBattleEngine) -> dict[str, int | float]:
@@ -121,12 +148,14 @@ def side_metric_columns(engine: FastBattleEngine) -> dict[str, int | float]:
     for prefix, side in (("team_a", "A"), ("team_b", "B")):
         if side not in totals_by_side:
             totals_by_side[side] = side_metric_totals(engine, side)
+        from .binary_unit_metrics import round_recorded_metric
         for field in SIDE_METRIC_FIELDS:
-            columns[f"{prefix}_{field}"] = totals_by_side[side][field]
+            columns[f"{prefix}_{field}"] = round_recorded_metric(totals_by_side[side][field], field)
     return columns
 
 
-def unit_metric_rows(packet_name: str, battle_index: int, engine: FastBattleEngine) -> list[dict]:
+def unit_metric_rows(packet_name: str, battle_index: int, engine: FastBattleEngine, defender_team_id: str = "", attacker_team_id: str = "") -> list[dict]:
+    death_ticks = {death["unit"]: death["tick"] for death in engine.metrics.deaths}
     rows = []
     for idx, unit_id in enumerate(engine.ids):
         row = {
@@ -134,22 +163,26 @@ def unit_metric_rows(packet_name: str, battle_index: int, engine: FastBattleEngi
             "battle_index": battle_index,
             "unit_id": unit_id,
             "side": engine.teams[idx],
+            "team_id": defender_team_id if engine.teams[idx] == DEFENDER_SIDE else attacker_team_id,
             "team_role": "defender" if engine.teams[idx] == DEFENDER_SIDE else "attacker",
             "module": engine.modules[idx],
+            "role": engine.roles[idx],
             "row": engine.positions[idx].row,
             "lane": engine.positions[idx].lane,
             "alive_end": int(engine.alive[idx]),
-            "hp_end": round(engine.hp[idx], 6),
-            "max_hp": round(engine.max_hp[idx], 6),
+            "death_tick": -1 if engine.alive[idx] else death_ticks.get(unit_id, -1),
+            "hp_end": _rint2(engine.hp[idx]),
+            "max_hp": _rint2(engine.max_hp[idx]),
         }
         for field in EXPORTED_METRIC_FIELDS:
             value = metric_value(engine, unit_id, field)
-            row[field] = round(value, 6) if isinstance(value, float) else value
+            row[field] = _rint2(value) if isinstance(value, float) else value
         rows.append(row)
     return rows
 
 
 def config_snapshot(max_ticks: int = DEFAULT_MAX_TICKS, workers: int = DEFAULT_WORKERS, batch_size: int = 1000) -> dict:
+    combat = combat_config(max_ticks, structural_combat_config())
     return {
         "simulator_core": FAST_SIM_VERSION,
         "source_version_label": SOURCE_VERSION_LABEL,
@@ -160,52 +193,28 @@ def config_snapshot(max_ticks: int = DEFAULT_MAX_TICKS, workers: int = DEFAULT_W
         "default_workers": DEFAULT_WORKERS,
         "workers": workers,
         "batch_size": batch_size,
-        "team_a_default": "defender",
-        "team_b_default": "attacker",
-        "attacker_side": ATTACKER_SIDE,
-        "defender_side": DEFENDER_SIDE,
-        "arena_tick_cap_interpretation": "attacker failure to eliminate defender before tick cap is defender win",
-        "active_modules": ACTIVE_MODULES,
-        "inactive_defined_modules": ["Fast Taunt Tank", "DoT DPS"],
-        "pure_duplicate_control_modules": PURE_DUPLICATE_CONTROL_MODULES,
-        "formation_slots": FORMATION_SLOTS,
-        "role_slot_priorities": ROLE_SLOT_PRIORITIES,
-        "role_assignment_order": ROLE_ASSIGNMENT_ORDER,
-        "module_pcts": MODULE_PCTS,
-        "skillsets": {
-            module: [
-                {
-                    "key": skill.key,
-                    "name": skill.name,
-                    "cooldown": skill.cooldown,
-                    "damage_mult": skill.damage_mult,
-                    "damage_type": skill.damage_type,
-                    "target_rule": skill.target_rule,
-                    "heal_mult": skill.heal_mult,
-                    "shield_kind": skill.shield_kind,
-                    "shield_mult": skill.shield_mult,
-                    "applies_dot": skill.applies_dot,
-                    "applies_taunt": skill.applies_taunt,
-                    "applies_cc": skill.applies_cc,
-                }
-                for skill in skills
-            ]
-            for module, skills in SKILLSETS.items()
-        },
+        "combat": combat,
+        "combat_hash": combat_hash_of(combat),
+        "row_hash_semantics": "battle rows and run summaries carry combat_hash (rule-defining values only; OUT-006 5a ruling 2026-07-16)",
+        "provenance": provenance(),
     }
 
 
 def snapshot_hash(snapshot: dict) -> str:
-    return hashlib.sha256(json.dumps(snapshot, sort_keys=True).encode("utf-8")).hexdigest()
+    # Full-snapshot hash minus volatile provenance (git/timestamp); includes
+    # execution settings. Resume guards compare this value.
+    return config_hash_of(snapshot)
 
 
 def write_config_snapshot(output_dir: Path, max_ticks: int = DEFAULT_MAX_TICKS, workers: int = DEFAULT_WORKERS, batch_size: int = 1000) -> str:
+    """Write the receipt files; return the COMBAT hash for row stamping."""
     snapshot = config_snapshot(max_ticks=max_ticks, workers=workers, batch_size=batch_size)
     digest = snapshot_hash(snapshot)
     output_dir.mkdir(parents=True, exist_ok=True)
     (output_dir / "config_snapshot.json").write_text(json.dumps(snapshot, indent=2))
     (output_dir / "config_snapshot_hash.txt").write_text(digest + "\n")
-    return digest
+    (output_dir / "combat_hash.txt").write_text(snapshot["combat_hash"] + "\n")
+    return snapshot["combat_hash"]
 
 
 @dataclass(frozen=True)
@@ -230,7 +239,10 @@ def run_battle(
 ) -> tuple[dict, list[dict]]:
     engine = FastBattleEngine(make_fast_units(defender, attacker), include_self_as_ally=True)
     engine.run(max_ticks=max_ticks)
+    result = interpret_result(engine)
+    winner_side = result["raw_winner_side"]
     row = {
+        "winner_team_id": defender.team_id if winner_side == "A" else attacker.team_id if winner_side == "B" else "",
         "packet_name": packet_name,
         "battle_index": battle_index,
         "team_a_id": defender.team_id,
@@ -243,10 +255,10 @@ def run_battle(
         "team_b_role_shell": attacker.role_shell,
         "tick_count": engine.tick,
         "config_hash": config_hash,
-        **interpret_result(engine),
+        **result,
         **side_metric_columns(engine),
     }
-    rows = unit_metric_rows(packet_name, battle_index, engine) if emit_unit_metrics else []
+    rows = unit_metric_rows(packet_name, battle_index, engine, defender.team_id, attacker.team_id) if emit_unit_metrics else []
     return row, rows
 
 
@@ -284,6 +296,11 @@ def existing_config_hash(output_dir: Path) -> str | None:
 def append_row_batch(path: Path, rows: list[dict], fields: list[str], append: bool):
     if not rows:
         return
+    if fields is BATTLE_FIELDS:
+        # typed battle-row rendering (Cody ruling 2026-07-20; see
+        # packet_runner.write_csv for the full provenance)
+        from .binary_unit_metrics import coerce_battle_row_types
+        rows = [coerce_battle_row_types(dict(row)) for row in rows]
     path.parent.mkdir(parents=True, exist_ok=True)
     write_header = not append or not path.exists()
     mode = "a" if append else "w"
@@ -331,38 +348,44 @@ def run_packet(
     workers: int = DEFAULT_WORKERS,
     batch_size: int = 1000,
     progress_every: int = 1000,
+    allow_large_run: bool = False,
+    max_flagged_replays: int = DEFAULT_MAX_FLAGGED_REPLAYS,
 ) -> dict:
     if workers < 1:
         raise ValueError("workers must be >= 1")
     if batch_size < 1:
         raise ValueError("batch_size must be >= 1")
+    guard_large_run(len(packet_teams(packet)) ** 2, allow_large_run)  # PKT-022 (ruled F1)
     candidate_hash = snapshot_hash(config_snapshot(max_ticks=max_ticks, workers=workers, batch_size=batch_size))
     if resume:
         old_hash = existing_config_hash(output_dir)
         if old_hash is not None and old_hash != candidate_hash:
             raise ValueError("resume refused: existing config hash does not match requested fast simulator config")
+    validate_module_registry()  # MOD-020 (ruled 16a)
     config_hash = write_config_snapshot(output_dir, max_ticks=max_ticks, workers=workers, batch_size=batch_size)
-    write_csv(output_dir / f"packet_{packet}_team_summary.csv", team_catalog_rows(packet_teams(packet)), TEAM_FIELDS)
+    write_csv(output_dir / f"packet_{packet}_team_catalog.csv", team_catalog_rows(packet_teams(packet)), TEAM_FIELDS)
     write_csv(output_dir / f"packet_{packet}_module_summary.csv", module_summary_rows(), MODULE_SUMMARY_FIELDS)
 
     output_path = output_dir / f"packet_{packet}_battles.csv"
     unit_path = output_dir / f"packet_{packet}_unit_metrics.csv"
     replay_path = output_dir / f"packet_{packet}_flagged_replays.jsonl"
     skipped = existing_battle_indexes(output_path) if resume else set()
+    # F7f: planned row count from the SAME pair generator the task stream uses.
+    planned_rows = sum(1 for battle_index, _, _ in packet_pairs(packet) if battle_index not in skipped)
+    if max_rows is not None:
+        planned_rows = min(planned_rows, max_rows)
     started = time.perf_counter()
     rows_written = 0
     unit_rows_written = 0
     tick_cap_rows = 0
     battle_batch: list[dict] = []
     unit_batch: list[dict] = []
-    flagged_batch: list[dict] = []
     chunksize = max(1, min(batch_size, 100))
     battle_append = resume
     unit_append = resume
-    replay_mode = "a" if resume else "w"
 
     tasks = battle_tasks(packet, config_hash, skipped, max_ticks=max_ticks, max_rows=max_rows, emit_unit_metrics=emit_unit_metrics)
-    with replay_path.open(replay_mode) as replay_handle:
+    with FlaggedReplayWriter(replay_path, cap=max_flagged_replays, resume=resume) as replay_writer:
         for row, unit_rows in run_battle_tasks(tasks, workers=workers, chunksize=chunksize):
             battle_batch.append(row)
             rows_written += 1
@@ -370,7 +393,7 @@ def run_packet(
                 unit_batch.extend(unit_rows)
                 unit_rows_written += len(unit_rows)
             if row["tick_cap_reached"]:
-                flagged_batch.append(row)
+                replay_writer.write(row, reason="tick_cap")
                 tick_cap_rows += 1
             if len(battle_batch) >= batch_size:
                 append_row_batch(output_path, battle_batch, BATTLE_FIELDS, append=battle_append)
@@ -380,9 +403,6 @@ def run_packet(
                     append_row_batch(unit_path, unit_batch, UNIT_METRIC_FIELDS, append=unit_append)
                     unit_append = True
                     unit_batch.clear()
-                for flagged_row in flagged_batch:
-                    replay_handle.write(json.dumps(flagged_row) + "\n")
-                flagged_batch.clear()
             if progress_every and rows_written % progress_every == 0:
                 elapsed = max(time.perf_counter() - started, 1e-9)
                 print(f"[fast_packet_runner] {packet}: {rows_written} rows in {elapsed:.1f}s ({rows_written / elapsed:.1f} rows/s)", file=sys.stderr, flush=True)
@@ -390,11 +410,9 @@ def run_packet(
         append_row_batch(output_path, battle_batch, BATTLE_FIELDS, append=battle_append)
         if emit_unit_metrics:
             append_row_batch(unit_path, unit_batch, UNIT_METRIC_FIELDS, append=unit_append)
-        for flagged_row in flagged_batch:
-            replay_handle.write(json.dumps(flagged_row) + "\n")
 
     elapsed = time.perf_counter() - started
-    return {
+    summary = {
         "simulator_core": FAST_SIM_VERSION,
         "packet": packet,
         "max_ticks": max_ticks,
@@ -408,7 +426,31 @@ def run_packet(
         "progress_every": progress_every,
         "elapsed_seconds": round(elapsed, 6),
         "rows_per_second": round(rows_written / elapsed, 6) if elapsed > 0 else None,
+        **replay_writer.summary(),
     }
+    # F7f shared wrapper + A4 capped-run label + A5 schema catalog.
+    write_run_reports(
+        output_dir,
+        packet,
+        mode="fast runner (Mode 3 battle rows)",
+        expected_rows=planned_rows,
+        rows_written=rows_written,
+        combat_hash=config_hash,
+        config_hash=candidate_hash,
+        capped=max_rows is not None,
+        tick_cap_rows=tick_cap_rows,
+        extra=replay_writer.summary(),
+    )
+    catalog_tables = {
+        f"packet_{packet}_battles.csv": BATTLE_FIELDS,
+        f"packet_{packet}_team_catalog.csv": TEAM_FIELDS,
+        f"packet_{packet}_module_summary.csv": MODULE_SUMMARY_FIELDS,
+        f"packet_{packet}_flagged_replays.jsonl": ["flag_reason"] + BATTLE_FIELDS,
+    }
+    if emit_unit_metrics:
+        catalog_tables[f"packet_{packet}_unit_metrics.csv"] = UNIT_METRIC_FIELDS
+    write_schema_catalog(output_dir, catalog_tables, mode="fast runner (Mode 3 battle rows)")
+    return summary
 
 
 def run_dry(output_dir: Path, max_ticks: int = DEFAULT_MAX_TICKS):
@@ -427,6 +469,7 @@ def run_dry(output_dir: Path, max_ticks: int = DEFAULT_MAX_TICKS):
 
 def run_smoke(output_dir: Path, max_ticks: int = DEFAULT_MAX_TICKS, max_rows: int = 20):
     output_dir.mkdir(parents=True, exist_ok=True)
+    validate_module_registry()  # MOD-020 (ruled 16a)
     config_hash = write_config_snapshot(output_dir, max_ticks=max_ticks)
     one = legal_teams(1)
     two = legal_teams(2)
@@ -493,6 +536,8 @@ def main(argv: list[str] | None = None):
     parser.add_argument("--workers", type=int, default=DEFAULT_WORKERS)
     parser.add_argument("--batch-size", type=int, default=1000)
     parser.add_argument("--progress-every", type=int, default=1000)
+    parser.add_argument("--allow-large-run", action="store_true", help="Explicitly permit runs above the PKT-022 large-run row threshold")
+    parser.add_argument("--max-flagged-replays", type=int, default=DEFAULT_MAX_FLAGGED_REPLAYS, help="Cap on flagged replay rows written (F9); 0 = unlimited")
     args = parser.parse_args(argv)
 
     args.output_dir.mkdir(parents=True, exist_ok=True)
@@ -514,12 +559,17 @@ def main(argv: list[str] | None = None):
             workers=args.workers,
             batch_size=args.batch_size,
             progress_every=args.progress_every,
+            allow_large_run=args.allow_large_run,
+            max_flagged_replays=args.max_flagged_replays,
         )
         (args.output_dir / f"packet_{args.packet}_run_summary.json").write_text(json.dumps(summary, indent=2))
     write_manifest(args.output_dir, args.mode, args.packet, args.max_ticks, args.workers, args.batch_size)
-    (args.output_dir / "technical_run_status.md").write_text(
-        f"# Technical Run Status\n\nSimulator core: {FAST_SIM_VERSION}\nStatus: technical output only; not balance evidence.\n"
-    )
+    if args.mode != "run-packet":
+        # run-packet gets its status from the F7f shared wrapper inside
+        # run_packet; only the non-packet modes keep the generic stub.
+        (args.output_dir / "technical_run_status.md").write_text(
+            f"# Technical Run Status\n\nSimulator core: {FAST_SIM_VERSION}\nStatus: technical output only; not balance evidence.\n"
+        )
 
 
 if __name__ == "__main__":

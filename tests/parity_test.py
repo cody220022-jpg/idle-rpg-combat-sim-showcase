@@ -10,8 +10,8 @@ battle outcomes are identical for every battle:
 
 Modes:
   --mode legal-5v5  (default) Full PKT-003/PKT-004 compliant 5v5 broad packet:
-                    all C(9,5)=126 legal teams vs all 126, ordered with mirrors
-                    = 126 x 126 = 15,876 pairings. This is the production
+                    all C(11,5)=462 legal teams vs all 462, ordered with mirrors
+                    = 462 x 462 = 213,444 pairings. This is the production
                     scenario; it must pass before any loop refactor.
   --mode random     Fuzz coverage. Random PKT-003-legal teams (no duplicate
                     modules, fixed size per battle) drawn via legal_teams().
@@ -77,7 +77,7 @@ def outcome_fields(a_alive: int, b_alive: int) -> dict:
 
 
 def run_one(combined, max_ticks: int) -> tuple[dict, dict]:
-    n, d_n, _a_n, max_hp, atk, defense, speed, row, lane, team, skills = combined
+    n, d_n, _a_n, max_hp, atk, defense, speed, row, lane, team, module_id, skills = combined
 
     (
         b_tick,
@@ -90,10 +90,10 @@ def run_one(combined, max_ticks: int) -> tuple[dict, dict]:
         _deaths,
         _death_count,
         _dead_taunter_events,
-    ) = simulate_numba_battle(n, d_n, max_ticks, max_hp, atk, defense, speed, row, lane, team, skills)
+    ) = simulate_numba_battle(n, d_n, max_ticks, max_hp, atk, defense, speed, row, lane, team, module_id, skills)
 
     s_tick, s_a_alive, s_b_alive, s_a_hp, s_b_hp = simulate_numba_screening_summary(
-        n, d_n, max_ticks, max_hp, atk, defense, speed, row, lane, team, skills
+        n, d_n, max_ticks, max_hp, atk, defense, speed, row, lane, team, module_id, skills
     )
 
     b_a_alive = int(b_alive_counts[0])
@@ -182,7 +182,7 @@ def main() -> int:
 
     if args.mode == "legal-5v5":
         pairings, arrays_by_id, total = build_legal_5v5()
-        scenario = "legal-5v5 (PKT-003/PKT-004 broad packet: 126 x 126 ordered, mirrors included)"
+        scenario = "legal-5v5 (PKT-003/PKT-004 broad packet: 462 x 462 ordered, mirrors included)"
     else:
         rng = random.Random(args.seed)
         pairings, arrays_by_id, total = build_random(rng, args.battles)

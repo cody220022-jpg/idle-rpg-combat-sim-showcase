@@ -11,15 +11,19 @@ from pathlib import Path
 
 from .config import BUFF_PCT, COOLDOWN, DOT_MULT, SKILLSETS
 from .fast_opcode_core import (
+    E_BUFF,
     E_CC,
     E_DOT,
+    E_HOT,
     E_TAUNT,
+    STAT_ATK,
     M_COOLDOWN_FREEZES,
     M_DOT_DAMAGE,
     M_FORCED_BASICS,
     M_HP_DAMAGE_DEALT,
     M_LOST_CC,
-    M_SHIELD_CONSUMED,
+    M_DAMAGE_ABSORBED_BY_SHIELD,
+    M_SHIELD_OVERWRITTEN,
     OpcodeBattle,
     compile_team,
 )
@@ -38,7 +42,8 @@ def repo_root() -> Path:
 
 
 def saved_baseline_path(packet: str) -> Path:
-    return repo_root() / "outputs" / "fast_simulator_v001_full_replacement_gate" / "fast_packet_outputs" / packet / f"packet_{packet}_battles.csv"
+    """Current, retained public regression fixture."""
+    return Path(__file__).resolve().parents[2] / "tests" / "fixtures" / f"packet_{packet}_ticks1000.csv"
 
 
 def load_rows(path: Path) -> list[dict[str, str]]:
@@ -53,6 +58,77 @@ def single_team(module: str):
 
 
 class FastOpcodeValidationTests(unittest.TestCase):
+    def test_09_dmg008_different_skills_shields_coexist_same_skill_overwrites(self):
+        """DMG-008 (ruled 3a/16a, 2026-07-16), hand-derived: different
+        modules' ult shields coexist; same skill re-cast overwrites its own.
+        Identity keys are module_id*3 + slot."""
+        defender = TeamSpec("coex_d", ("HP Shield Tank", "Shield/HoT Support"), 2)
+        attacker = TeamSpec("coex_a", ("Basic DPS", "Speed DPS"), 2)
+        b = OpcodeBattle(compile_team(defender), compile_team(attacker))
+        sid_tank = b.module_id[0] * 3 + 2
+        sid_sup = b.module_id[1] * 3 + 2
+        b.apply_shield(0, 1, sid_tank, 100.0, -1, 0.0, 0.0)
+        b.apply_shield(1, 1, sid_sup, 50.0, -1, 0.0, 0.0)
+        self.assertEqual(len([s for s in b.shields if s[2] == 1]), 2)
+        self.assertEqual(sum(row[M_SHIELD_OVERWRITTEN] for row in b.metrics), 0)
+        b.apply_shield(0, 1, sid_tank, 80.0, -1, 0.0, 0.0)
+        shields = [s for s in b.shields if s[2] == 1]
+        self.assertEqual(len(shields), 2)
+        # D6: overwrite credits the overwritten shield's caster (idx 0).
+        self.assertEqual(b.metrics[0][M_SHIELD_OVERWRITTEN], 100.0)
+        self.assertEqual(sorted(s[3] for s in shields), [50.0, 80.0])
+
+    def test_08_eff013_hot_recalculates_from_current_caster_atk(self):
+        """EFF-013 (ruled D15, 2026-07-16), hand-derived: HoT per-tick heal
+        follows the caster's CURRENT ATK - a +15% ATK buff raises the next
+        tick by exactly 15%."""
+        defender = TeamSpec("recalc_d", ("Basic Support", "Basic Tank"), 2)
+        attacker = TeamSpec("recalc_a", ("Basic DPS", "Single-Target Burst DPS"), 2)
+        b = OpcodeBattle(compile_team(defender), compile_team(attacker))
+        b.hp[1] = 100.0
+        b.add_effect(E_HOT, 1, 0, 1, 3, value=0.5)
+        b.tick = 1
+        b.global_timer_phase()
+        atk = b.atk[0]
+        h1 = atk * 0.5
+        self.assertEqual(b.hp[1], 100.0 + h1)
+        b.add_effect(E_BUFF, 1, 0, 0, 5, stat=STAT_ATK, pct=0.15)
+        b.tick = 2
+        b.global_timer_phase()
+        h2 = (atk * (1.0 + 0.15)) * 0.5
+        self.assertEqual(b.hp[1], (100.0 + h1) + h2)
+
+    def test_07_loop011_effects_persist_after_caster_death(self):
+        """LOOP-011 (ruled 4a, 2026-07-16), hand-derived: dead caster's
+        HoT (+30), linked HoT (+10), and DoT keep ticking; target-alive is
+        the only gate."""
+        defender = TeamSpec("own_d", ("Basic Support", "Basic Tank"), 2)
+        attacker = TeamSpec("own_a", ("Basic DPS", "Single-Target Burst DPS"), 2)
+        b = OpcodeBattle(compile_team(defender), compile_team(attacker))
+        b.hp[1] = 100.0
+        b.hp[2] = 500.0
+        b.add_effect(E_HOT, 1, 0, 1, 3, value=0.5)
+        b.add_effect(E_DOT, 0, 0, 2, 3)
+        b.shields.append([2, 0, 1, 50.0, 50.0, 0, -1, 0.2, 0.0])
+        b.alive[0] = 0
+        b.alive_counts[0] -= 1
+        b.tick = 6
+        b.global_timer_phase()
+        atk = b.atk[0]  # dead caster: base ATK, no buffs
+        self.assertEqual(b.hp[1], (100.0 + atk * 0.5) + atk * 0.2)
+        self.assertLess(b.hp[2], 500.0)
+
+    def test_06_loop004_formation_order_breaks_same_team_full_tie(self):
+        """LOOP-004 ladder final level (ruled 2026-07-16), hand-derived:
+        defender team (Basic DPS, Basic Support) puts the DPS at back-top
+        (rank 6, index 0) and the Support at middle-top (rank 3, index 1);
+        both share Speed 25. The Support must act first."""
+        defender = TeamSpec("tie_d", ("Basic DPS", "Basic Support"), 2)
+        attacker = TeamSpec("tie_a", ("DEF Shield Taunt Tank", "HP Shield Tank"), 2)
+        battle = OpcodeBattle(compile_team(defender), compile_team(attacker))
+        self.assertEqual(battle.choose_actor(), 1)
+
+
     def test_01_static_registry_defaults_and_packet_counts(self):
         self.assertEqual(ACTIVE_MODULES, [
             "Basic Tank",
@@ -64,23 +140,25 @@ class FastOpcodeValidationTests(unittest.TestCase):
             "Basic Support",
             "High-ATK Healer",
             "Shield/HoT Support",
+            "Fast Taunt Tank",
+            "DoT DPS",
         ])
         self.assertIn("Fast Taunt Tank", SKILLSETS)
         self.assertIn("DoT DPS", SKILLSETS)
-        self.assertNotIn("Fast Taunt Tank", ACTIVE_MODULES)
-        self.assertNotIn("DoT DPS", ACTIVE_MODULES)
         self.assertEqual(DEFAULT_MAX_TICKS, 500)
         self.assertEqual(PARITY_MAX_TICKS, 1000)
-        self.assertEqual(DEFAULT_WORKERS, 8)
+        # L6 (ruled 2026-07-16, item 12c): workers default 1 everywhere.
+        self.assertEqual(DEFAULT_WORKERS, 1)
         self.assertEqual(COOLDOWN, 5)
         self.assertTrue(close(BUFF_PCT, 0.15))
         self.assertTrue(close(DOT_MULT, 0.20))
         rows = {row["packet_name"]: row for row in count_rows()}
-        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 81)
-        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 1296)
-        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 7056)
-        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 15876)
-        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 15876)
+        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 121)
+        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 3025)
+        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 27225)
+        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 108900)
+        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 213444)
+        self.assertEqual(rows["pure_duplicate_control_vs_legal_field"]["expected_rows"], 924)
 
     def test_02_formula_shield_heal_hot_dot(self):
         battle = OpcodeBattle(single_team("Basic DPS"), single_team("Basic Tank"))
@@ -93,7 +171,7 @@ class FastOpcodeValidationTests(unittest.TestCase):
         shield = OpcodeBattle(single_team("Basic DPS"), single_team("Basic Tank"))
         shield.apply_shield(1, 1, 1, 80, 5, 0, 0)
         shield.apply_damage_mult(0, 1, 2.0)
-        self.assertTrue(close(shield.metrics[1][M_SHIELD_CONSUMED], 80.0))
+        self.assertTrue(close(shield.metrics[1][M_DAMAGE_ABSORBED_BY_SHIELD], 80.0))
         self.assertGreater(shield.metrics[0][M_HP_DAMAGE_DEALT], 0)
 
         healer = OpcodeBattle(single_team("High-ATK Healer"), single_team("Basic DPS"))
@@ -141,16 +219,17 @@ class FastOpcodeValidationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             summary = run_packet(out, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=1000, progress_every=0)
-            self.assertEqual(summary["rows_written"], 81)
+            self.assertEqual(summary["rows_written"], 121)
             rows = load_rows(out / "packet_1v1_battles.csv")
         baseline = load_rows(saved_baseline_path("1v1"))
         self.assertEqual(len(rows), len(baseline))
         for field in BATTLE_FIELDS:
             self.assertIn(field, rows[0])
+        self.assertEqual(list(baseline[0].keys()), BATTLE_FIELDS)
         ignored = {"config_hash"}
         mismatches = []
         for base, row in zip(baseline, rows):
-            for field in base:
+            for field in BATTLE_FIELDS:
                 if field in ignored:
                     continue
                 a = base[field]

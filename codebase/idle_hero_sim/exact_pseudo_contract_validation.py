@@ -36,8 +36,6 @@ EXPECTED_DUPLICATES = (
 )
 
 EXPECTED_ROWS = {
-    9: (81, 1296, 7056, 15876, 15876, 40185),
-    10: (100, 2025, 14400, 44100, 63504, 124129),
     11: (121, 3025, 27225, 108900, 213444, 352715),
     12: (144, 4356, 48400, 245025, 627264, 925189),
     13: (169, 6084, 81796, 511225, 1656369, 2255643),
@@ -53,18 +51,18 @@ EXPECTED_ROWS = {
 class ExactPseudoContractValidationTests(unittest.TestCase):
     def test_01_approved_registry_sequence_and_metadata(self):
         registry = pseudo_module_registry()
-        self.assertEqual(PSEUDO_MODULE_COUNT_MIN, 9)
+        self.assertEqual(PSEUDO_MODULE_COUNT_MIN, 11)
         self.assertEqual(PSEUDO_MODULE_COUNT_MAX, 19)
-        self.assertEqual([module.label for module in registry[:9]], ACTIVE_MODULES)
-        self.assertEqual(tuple((module.label, module.base_module) for module in registry[9:]), EXPECTED_DUPLICATES)
+        self.assertEqual([module.label for module in registry[:11]], ACTIVE_MODULES)
+        self.assertEqual(tuple((module.label, module.base_module) for module in registry[11:]), EXPECTED_DUPLICATES[:8])
         self.assertEqual(PSEUDO_DUPLICATE_SPECS, EXPECTED_DUPLICATES)
         for module in registry:
             self.assertEqual(module.role, MODULE_PCTS[module.base_module][0])
             self.assertTrue(module.performance_only)
 
     def test_02_counts_outside_approved_range_fail(self):
-        for count in (0, 1, 8, 20, 100):
-            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "must be 9 through 19"):
+        for count in (0, 1, 8, 9, 10, 20, 100):
+            with self.subTest(count=count), self.assertRaisesRegex(ValueError, "must be 11 through 19"):
                 pseudo_benchmark_modules(count)
 
     def test_03_registry_guards_reject_invalid_definitions(self):
@@ -79,19 +77,19 @@ class ExactPseudoContractValidationTests(unittest.TestCase):
 
         unknown_base = list(registry)
         unknown_base[-1] = PseudoBenchmarkModule(
-            "pseudo_duplicate_10_unknown", "Unknown Module", "DPS", True, 10
+            "pseudo_duplicate_08_unknown", "Unknown Module", "DPS", True, 8
         )
         invalid_cases.append((unknown_base, "unknown copied base module"))
 
-        fourth_copy = list(registry)
-        fourth_copy[-2] = PseudoBenchmarkModule(
-            "pseudo_duplicate_09_basic_dps_fourth", "Basic DPS", "DPS", True, 9
+        third_copy = list(registry)
+        third_copy[-1] = PseudoBenchmarkModule(
+            third_copy[-1].label, "Basic DPS", "DPS", True, 8
         )
-        invalid_cases.append((fourth_copy, "more than three times"))
+        invalid_cases.append((third_copy, "more than two times"))
 
         unclear_mapping = list(registry)
         unclear_mapping[-1] = PseudoBenchmarkModule(
-            "pseudo_duplicate_10_basic_dps", "Basic DPS", "DPS", True, None
+            "pseudo_duplicate_08_hp_shield_tank", "HP Shield Tank", "Tank", True, None
         )
         invalid_cases.append((unclear_mapping, "lacks clear original mapping"))
 
@@ -100,15 +98,14 @@ class ExactPseudoContractValidationTests(unittest.TestCase):
                 validate_pseudo_module_registry(tuple(invalid))
 
     def test_04_sequence_prefixes_and_copy_limits(self):
-        for count in range(9, 20):
+        for count in range(11, 20):
             modules = pseudo_benchmark_modules(count)
             self.assertEqual(len(modules), count)
             self.assertEqual(modules, list(pseudo_module_registry()[:count]))
             self.assertEqual(len({module.label for module in modules}), count)
-            expected_max_copies = 2 if count <= 18 else 3
             self.assertLessEqual(
                 max(Counter(module.base_module for module in modules).values()),
-                expected_max_copies,
+                2,
             )
 
     def test_05_exact_all_size_row_counts(self):
@@ -125,16 +122,16 @@ class ExactPseudoContractValidationTests(unittest.TestCase):
             self.assertTrue(metadata["performance_only"])
             self.assertFalse(metadata["balance_valid"])
 
-    def test_06_nine_module_catalog_matches_normal_catalog(self):
+    def test_06_eleven_module_catalog_matches_normal_catalog(self):
         for team_size in range(1, 6):
             normal = legal_teams(team_size)
-            pseudo = pseudo_benchmark_teams(9, team_size)
+            pseudo = pseudo_benchmark_teams(11, team_size)
             self.assertEqual([team.modules for team in pseudo], [team.modules for team in normal])
             self.assertEqual([team.roles for team in pseudo], [team.roles for team in normal])
             self.assertEqual([team.formation_slots for team in pseudo], [team.formation_slots for team in normal])
 
     def test_07_duplicate_templates_and_compiled_arrays_match_originals(self):
-        for duplicate in pseudo_module_registry()[9:]:
+        for duplicate in pseudo_module_registry()[11:]:
             original_template = make_template(duplicate.base_module)
             self.assertEqual(duplicate.role, original_template.role)
             duplicate_team = next(
@@ -144,7 +141,7 @@ class ExactPseudoContractValidationTests(unittest.TestCase):
             )
             original_team = next(
                 team
-                for team in pseudo_benchmark_teams(9, 1)
+                for team in pseudo_benchmark_teams(11, 1)
                 if team.modules == (duplicate.base_module,)
             )
             self.assertEqual(duplicate_team.modules, original_team.modules)

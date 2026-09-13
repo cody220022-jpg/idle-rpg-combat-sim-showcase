@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import csv
 from decimal import Context, Decimal, Inexact, ROUND_HALF_EVEN
+from math import copysign as _copysign
 from pathlib import Path
 from typing import Iterable
 
@@ -74,9 +75,12 @@ _FOLD_CTX = Context(prec=50)
 _FOLD_CTX.traps[Inexact] = True
 
 
-def _add(a: Decimal, b: Decimal) -> Decimal:
-    """Guarded exact accumulation add (see the `_FOLD_CTX` note above)."""
-    return _FOLD_CTX.add(a, b)
+# Guarded exact accumulation add (see the `_FOLD_CTX` note above). `_add` IS
+# the context's bound `add` method - identical arithmetic to the previous
+# `def _add` wrapper, minus one Python call frame per accumulation. Hot fold
+# loops additionally bind it to a local name to skip the per-iteration global
+# lookup (the fold-optimization recovery parked at e8c580f).
+_add = _FOLD_CTX.add
 
 
 # ---------------------------------------------------------------------------
@@ -120,8 +124,46 @@ _SNAP_MAX_IDX_A = tuple((m, _FIELD_INDEX[f"team_a_{m}"]) for m in _SNAP_MAX_FIEL
 _SNAP_MAX_IDX_B = tuple((m, _FIELD_INDEX[f"team_b_{m}"]) for m in _SNAP_MAX_FIELDS)
 
 
+# _dec memo (Mode-2 optimization, Cody order 2026-07-21 "optimize it. only
+# mode 2"). Profiling showed Decimal(str(value)) at 48% of a Mode-2 run's
+# total time (592,704 calls per 7,056-battle packet) — twice the cost of the
+# combat itself. Metric values repeat heavily (counts, capped tick totals,
+# mirrored HP), so each distinct float's Decimal is built ONCE and reused.
+# BYTE IDENTITY BY CONSTRUCTION: the cache stores exactly Decimal(str(value))
+# for the float that keyed it, Decimals are immutable, and the same value
+# object in the same fold order gives the identical sum representation.
+# Two traps handled explicitly:
+#   * -0.0 == 0.0 and they hash equal, but str() differs ('-0.0' vs '0.0'),
+#     so a shared cache slot would return the WRONG representation for one of
+#     them — both zeros bypass the cache via precomputed signed constants.
+#   * NaN never equals itself so it can never cache-hit; it falls through to
+#     plain construction (and inf/-inf cache safely by equality).
+# The cache is capped so projection-scale runs (billions of mostly-distinct
+# damage floats) cannot grow it unboundedly: integral values recur and stay
+# hot; once full, misses just construct as before.
+_DEC_POS_ZERO = Decimal("0.0")   # == Decimal(str(0.0))
+_DEC_NEG_ZERO = Decimal("-0.0")  # == Decimal(str(-0.0))
+_DEC_CACHE: dict[float, Decimal] = {}
+_DEC_CACHE_CAP = 200_000
+
+
+def _rint2(value):
+    from .binary_unit_metrics import rint_hundredths
+    return rint_hundredths(value)
+
+
 def _dec(value) -> Decimal:
     """Parse a CSV string or numeric value into an exact Decimal."""
+    if isinstance(value, float):  # incl. numpy float64 (subclass of float)
+        if value == 0.0:
+            return _DEC_NEG_ZERO if _copysign(1.0, value) < 0.0 else _DEC_POS_ZERO
+        cached = _DEC_CACHE.get(value)
+        if cached is not None:
+            return cached
+        result = Decimal(str(value))
+        if len(_DEC_CACHE) < _DEC_CACHE_CAP:
+            _DEC_CACHE[value] = result
+        return result
     if value is None or value == "":
         return _ZERO
     return Decimal(str(value))
@@ -336,8 +378,11 @@ def _fold_outcome(acc: _Acc, *, won: bool, lost: bool, tcap: int, ticks: int, al
 
 
 def _fold_metrics(acc: _Acc, row: dict, prefix: str) -> None:
+    add = _add
+    dec = _dec
+    sums = acc.sums
     for metric in SIDE_METRIC_FIELDS:
-        acc.sums[metric] = _add(acc.sums[metric], _dec(row[f"{prefix}_{metric}"]))
+        sums[metric] = add(sums[metric], dec(row[f"{prefix}_{metric}"]))
     for metric in _SNAP_MINMAX_FIELDS:
         value = _dec(row[f"{prefix}_{metric}"])
         acc.mins[metric] = _min(acc.mins.get(metric), value)
@@ -353,17 +398,63 @@ def _fold_metrics_values(acc: _Acc, values, metric_idx, snap_minmax_idx, snap_ma
     Identical fold, reading `values[idx]` instead of `row[f"{prefix}_{metric}"]`.
     The precomputed (metric, idx) pairs select the same column the dict path
     selects, so the same objects are accumulated in the same order -> identical
-    Decimal results."""
+    Decimal results.
+
+    THE _dec CACHE IS INLINED HERE (second Mode-2 optimization, Cody order
+    2026-07-21 "make the next best optimization you see"). After the memo
+    landed, profiling showed the remaining #2 cost was the 592,704 `_dec`
+    CALLS themselves (~0.3s of a 1.15s 3v3 run) — pure Python call overhead,
+    not construction. The loops below perform the identical lookup sequence
+    _dec performs (signed-zero constants first — zeros never enter the cache
+    because -0.0 == 0.0 would collide — then the cache, then _dec as the
+    slow path which also handles the cap and non-float inputs). Same values,
+    same objects, same fold order -> byte-identical output."""
+    add = _add
+    dec = _dec
+    cache = _DEC_CACHE
+    cs = _copysign
+    pos0 = _DEC_POS_ZERO
+    neg0 = _DEC_NEG_ZERO
     sums = acc.sums
     for metric, idx in metric_idx:
-        sums[metric] = _add(sums[metric], _dec(values[idx]))
+        raw = values[idx]
+        if isinstance(raw, float):
+            if raw == 0.0:
+                value = neg0 if cs(1.0, raw) < 0.0 else pos0
+            else:
+                value = cache.get(raw)
+                if value is None:
+                    value = dec(raw)
+        else:
+            value = dec(raw)
+        sums[metric] = add(sums[metric], value)
+    mins = acc.mins
+    maxs = acc.maxs
     for metric, idx in snap_minmax_idx:
-        value = _dec(values[idx])
-        acc.mins[metric] = _min(acc.mins.get(metric), value)
-        acc.maxs[metric] = _max(acc.maxs.get(metric), value)
+        raw = values[idx]
+        if isinstance(raw, float):
+            if raw == 0.0:
+                value = neg0 if cs(1.0, raw) < 0.0 else pos0
+            else:
+                value = cache.get(raw)
+                if value is None:
+                    value = dec(raw)
+        else:
+            value = dec(raw)
+        mins[metric] = _min(mins.get(metric), value)
+        maxs[metric] = _max(maxs.get(metric), value)
     for metric, idx in snap_max_idx:
-        value = _dec(values[idx])
-        acc.maxs[metric] = _max(acc.maxs.get(metric), value)
+        raw = values[idx]
+        if isinstance(raw, float):
+            if raw == 0.0:
+                value = neg0 if cs(1.0, raw) < 0.0 else pos0
+            else:
+                value = cache.get(raw)
+                if value is None:
+                    value = dec(raw)
+        else:
+            value = dec(raw)
+        maxs[metric] = _max(maxs.get(metric), value)
 
 
 def _merge_acc(dst: _Acc, src: _Acc) -> None:
@@ -391,9 +482,10 @@ def _merge_acc(dst: _Acc, src: _Acc) -> None:
     dst.hp_min = _min_opt(dst.hp_min, src.hp_min)
     dst.hp_max = _max_opt(dst.hp_max, src.hp_max)
 
+    add = _add
     dst_sums = dst.sums
     for metric, value in src.sums.items():
-        dst_sums[metric] = _add(dst_sums[metric], value)
+        dst_sums[metric] = add(dst_sums[metric], value)
     dst_mins = dst.mins
     for metric, value in src.mins.items():
         dst_mins[metric] = _min_opt(dst_mins.get(metric), value)
@@ -615,3 +707,166 @@ def write_team_aggregate_csv(path: Path, rows: Iterable[dict]) -> None:
         writer.writeheader()
         for row in rows:
             writer.writerow(row)
+
+
+# ---------------------------------------------------------------------------
+# Compiled-fold companions (MODE2_COMPILED_FOLD_DESIGN.md, Cody "go"
+# 2026-07-21). The batch kernel owns the integer metrics, outcome integers and
+# extrema; these two functions own everything the exact-Decimal guarantee
+# protects, on the SAME code paths as before:
+#   * fold_batch_float_side: per battle, the rounded team HP and the 15
+#     fractional metrics fold through _add/_dec exactly as update_values did -
+#     same values, same per-accumulator order, same context -> byte-identical.
+#   * absorb_numba_partials: injects the kernel's integer totals ONCE, using
+#     the representation map from the design (float-fed counts print '<n>.0'
+#     because their per-battle entries carried exponent -1; death_count is
+#     int-fed and prints '<n>'; empty slots stay _ZERO '0'). Decimal addition
+#     keeps the min operand exponent, so injecting one 'P.0' total reproduces
+#     the exponent (and therefore the emitted bytes) of P per-battle '.0' adds.
+# ---------------------------------------------------------------------------
+
+
+def fold_batch_float_side(aggregator, packet_name, teams, def_idx, atk_idx,
+                          batch_n, hp_raw, float_vals, float_names) -> None:
+    """Per-battle Python fold for the batch kernel's float outputs."""
+    record = aggregator._record
+    for i in range(batch_n):
+        d_team = teams[def_idx[i]]
+        a_team = teams[atk_idx[i]]
+        rec_a = record(d_team.team_id, packet_name, d_team.modules_label, d_team.role_shell)
+        rec_b = record(a_team.team_id, packet_name, a_team.modules_label, a_team.role_shell)
+        # HP: replicate the values layer exactly - round(float(raw), 6), then
+        # _dec of that float; fold order rec_a.a, rec_a.overall, rec_b.b,
+        # rec_b.overall, as update_values' _fold_outcome calls did.
+        hp_a = _dec(_rint2(hp_raw[i, 0]))
+        hp_b = _dec(_rint2(hp_raw[i, 1]))
+        for acc, hp in ((rec_a.a, hp_a), (rec_a.overall, hp_a)):
+            acc.hp_sum = _add(acc.hp_sum, hp)
+            acc.hp_min = _min(acc.hp_min, hp)
+            acc.hp_max = _max(acc.hp_max, hp)
+        for acc, hp in ((rec_b.b, hp_b), (rec_b.overall, hp_b)):
+            acc.hp_sum = _add(acc.hp_sum, hp)
+            acc.hp_min = _min(acc.hp_min, hp)
+            acc.hp_max = _max(acc.hp_max, hp)
+        # Fractional metrics: slot accs only (update_values folded metrics
+        # into rec_a.a / rec_b.b only), field order = SIDE_METRIC_FIELDS
+        # relative order, values are the identical float64s the old values
+        # list carried -> identical Decimals via the same inline cache.
+        add = _add
+        dec = _dec
+        cache = _DEC_CACHE
+        cs = _copysign
+        pos0 = _DEC_POS_ZERO
+        neg0 = _DEC_NEG_ZERO
+        for side, acc in ((0, rec_a.a), (1, rec_b.b)):
+            sums = acc.sums
+            for k, name in enumerate(float_names):
+                raw = _rint2(float_vals[i, side, k])
+                if raw == 0.0:
+                    value = neg0 if cs(1.0, raw) < 0.0 else pos0
+                else:
+                    value = cache.get(raw)
+                    if value is None:
+                        value = dec(raw)
+                sums[name] = add(sums[name], value)
+
+
+def _cents_dec(cents: int, exp2: bool) -> Decimal:
+    """Reconstruct the EXACT Decimal (value AND representation) the per-battle
+    fold would have produced from a cents total (phase-2 cents fold, Cody 'go'
+    2026-07-23). Entries print 'x.xx' (exp -2) when their cents%10 != 0 and
+    'x.x' (exp -1) otherwise (float str drops the trailing zero); the sum's
+    exponent is the min entry exponent, which the kernel tracked as exp2.
+    scaleb runs under _FOLD_CTX so any precision surprise raises (Inexact
+    trapped) instead of silently rounding."""
+    if exp2:
+        return Decimal(cents).scaleb(-2, _FOLD_CTX)
+    return Decimal(cents // 10).scaleb(-1, _FOLD_CTX)
+
+
+def absorb_numba_cent_partials(aggregator, packet_name, teams, float_names,
+                               float_cents, float_exp2, hp_cents, hp_exp2,
+                               hp_min, hp_max, outcome_partials) -> None:
+    """Inject the kernel's CENTS partials (fractional metrics + HP), once,
+    post-merge. Replaces the per-battle Python float fold on the runner path;
+    fold_batch_float_side stays as the reference implementation the equality
+    fixtures compare against."""
+    record = aggregator._record
+    for t, team in enumerate(teams):
+        if int(outcome_partials[t, :, 0].sum()) == 0:
+            # TARGETED subset packets (PERF-004 wiring, 2026-08-03): a team
+            # with zero folded battles must not gain a record — the serial
+            # fold never sees it, and serial==sharded byte-identity is the
+            # contract. Full-grid runs fold battles for every team, so this
+            # guard never fires there (existing outputs unchanged).
+            continue
+        rec = record(team.team_id, packet_name, team.modules_label, team.role_shell)
+        for slot, acc in ((0, rec.a), (1, rec.b), (2, rec.overall)):
+            if int(outcome_partials[t, slot, 0]) == 0:
+                continue
+            hp_dec = _cents_dec(int(hp_cents[t, slot]), bool(hp_exp2[t, slot]))
+            acc.hp_sum = _add(acc.hp_sum, hp_dec)
+            lo = _dec(float(hp_min[t, slot]))
+            hi = _dec(float(hp_max[t, slot]))
+            acc.hp_min = _min(acc.hp_min, lo)
+            acc.hp_max = _max(acc.hp_max, hi)
+            if slot > 1:
+                continue
+            sums = acc.sums
+            for k, name in enumerate(float_names):
+                sums[name] = _add(sums[name],
+                                  _cents_dec(int(float_cents[t, slot, k]),
+                                             bool(float_exp2[t, slot, k])))
+
+
+def absorb_numba_partials(aggregator, packet_name, teams, int_names,
+                          int_partials, outcome_partials, ticks_min, ticks_max,
+                          shield_min, shield_max, unique_max) -> None:
+    """Inject the kernel's integer partials + extrema, once, post-merge."""
+    record = aggregator._record
+    for t, team in enumerate(teams):
+        if int(outcome_partials[t, :, 0].sum()) == 0:
+            # TARGETED subset packets (PERF-004 wiring, 2026-08-03): a team
+            # with zero folded battles must not gain a record — the serial
+            # fold never sees it, and serial==sharded byte-identity is the
+            # contract. Full-grid runs fold battles for every team, so this
+            # guard never fires there (existing outputs unchanged).
+            continue
+        rec = record(team.team_id, packet_name, team.modules_label, team.role_shell)
+        for slot, acc in ((0, rec.a), (1, rec.b), (2, rec.overall)):
+            op = outcome_partials[t, slot]
+            folded = int(op[0])
+            if folded == 0:
+                continue
+            acc.battles += folded
+            acc.wins += int(op[1])
+            acc.losses += int(op[2])
+            acc.draws += int(op[3])
+            acc.tcap += int(op[4])
+            acc.survived += int(op[5])
+            acc.alive_sum += int(op[6])
+            acc.ticks_sum += int(op[7])
+            tmin = int(ticks_min[t, slot])
+            tmax = int(ticks_max[t, slot])
+            acc.ticks_min = tmin if acc.ticks_min is None else (tmin if tmin < acc.ticks_min else acc.ticks_min)
+            acc.ticks_max = tmax if acc.ticks_max is None else (tmax if tmax > acc.ticks_max else acc.ticks_max)
+            if slot > 1:
+                continue
+            sums = acc.sums
+            for k, name in enumerate(int_names):
+                total = int(int_partials[t, slot, k])
+                if name == "death_count":
+                    # int-fed today -> exponent 0 -> prints '<n>'
+                    sums[name] = _add(sums[name], Decimal(total))
+                else:
+                    # float-fed ('44.0') today -> exponent -1 -> prints '<n>.0'
+                    sums[name] = _add(sums[name], Decimal(f"{total}.0"))
+            # Recording precision (2026-07-21): extrema of rounded values
+            # equal rounded extrema (round() is monotone), so rounding the
+            # kernel's raw extremum here is byte-equivalent to the per-battle
+            # rounded fold.
+            s_min = _dec(_rint2(shield_min[t, slot]))
+            s_max = _dec(_rint2(shield_max[t, slot]))
+            acc.mins["shield_remaining_end"] = _min(acc.mins.get("shield_remaining_end"), s_min)
+            acc.maxs["shield_remaining_end"] = _max(acc.maxs.get("shield_remaining_end"), s_max)
+            acc.maxs["unique_targets"] = _max(acc.maxs.get("unique_targets"), _dec(_rint2(unique_max[t, slot])))

@@ -10,6 +10,8 @@ import unittest
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
+import numpy as np
+
 from .binary_unit_metrics import (
     battle_binary_manifest_path,
     export_binary_unit_metrics,
@@ -65,14 +67,8 @@ def opcode_reference_row(defender: TeamSpec, attacker: TeamSpec, max_ticks: int 
 
 
 def current_validated_baseline_path(packet: str) -> Path:
-    return (
-        Path(__file__).resolve().parents[2]
-        / "outputs"
-        / "fast_simulator_v001_corrected_v005_baselines"
-        / "packet_outputs"
-        / packet
-        / f"packet_{packet}_battles.csv"
-    )
+    """Current, retained public regression fixture."""
+    return Path(__file__).resolve().parents[2] / "tests" / "fixtures" / f"packet_{packet}_ticks1000.csv"
 
 
 def load_csv_rows(path: Path) -> list[dict[str, str]]:
@@ -108,14 +104,68 @@ def assert_unit_metrics_reconcile(testcase: unittest.TestCase, battle_rows: list
             for field in EXPORTED_METRIC_FIELDS:
                 actual = sum(Decimal(row[field]) for row in side_rows)
                 expected = Decimal(battle[f"{prefix}_{field}"])
-                testcase.assertTrue(abs(actual - expected) <= Decimal("0.00001"), f"{battle_index} {side} {field}: {actual} != {expected}")
+                # Tolerance derived arithmetically (2026-07-23, unit metrics
+                # at hundredths too): a side total at cents vs the sum of
+                # per-unit cents differs by at most half a cent per unit plus
+                # half a cent for the side rounding itself.
+                bound = Decimal("0.005") * (len(side_rows) + 1)
+                testcase.assertTrue(abs(actual - expected) <= bound, f"{battle_index} {side} {field}: {actual} != {expected}")
             hp_field = "team_a_hp_remaining" if side == "A" else "team_b_hp_remaining"
             hp_sum = sum(Decimal(row["hp_end"]) for row in side_rows if row["alive_end"] == "1")
             expected_hp = Decimal(battle[hp_field])
-            testcase.assertTrue(abs(hp_sum - expected_hp) <= Decimal("0.00001"), f"{battle_index} {side} hp_end: {hp_sum} != {expected_hp}")
+            # Same arithmetic bound for HP (per-unit cents vs side cents).
+            hp_bound = Decimal("0.005") * (len(side_rows) + 1)
+            testcase.assertTrue(abs(hp_sum - expected_hp) <= hp_bound, f"{battle_index} {side} hp_end: {hp_sum} != {expected_hp}")
 
 
 class FastNumbaValidationTests(unittest.TestCase):
+    def test_12_dmg008_numba_matches_opcode_on_shield_pair_matchups(self):
+        """DMG-008 conformance transfer (ruled 3a/16a): the opcode engine is
+        hand-anchored by fast_opcode_validation test_09; numba must match it
+        exactly on 2v2 matchups where two shield modules coexist on one team
+        (the pre-fix behavior overwrote cross-module)."""
+        scenarios = [
+            (team("coex_d1", "HP Shield Tank", "Shield/HoT Support"), team("coex_a1", "Basic DPS", "Speed DPS")),
+            (team("coex_d2", "DEF Shield Taunt Tank", "HP Shield Tank"), team("coex_a2", "Basic DPS", "Single-Target Burst DPS")),
+            (team("coex_d3", "Basic DPS", "Speed DPS"), team("coex_a3", "HP Shield Tank", "Shield/HoT Support")),
+        ]
+        for defender, attacker in scenarios:
+            with self.subTest(d=defender.team_id, a=attacker.team_id):
+                expected = opcode_reference_row(defender, attacker)
+                actual = direct_numba_row(defender, attacker)
+                self.assertEqual(compare_rows(expected, actual), [])
+
+    def test_11_loop011_numba_matches_opcode_on_support_death_matchups(self):
+        """LOOP-011 conformance transfer (ruled 4a, 2026-07-16): the opcode
+        engine is hand-anchored by fast_opcode_validation test_07; numba must
+        match it exactly on 2v2 matchups engineered so the Shield/HoT Support
+        side dies while HoTs / durationless shields persist."""
+        scenarios = [
+            (team("own_d1", "Shield/HoT Support", "Basic Tank"), team("own_a1", "Single-Target Burst DPS", "Basic DPS")),
+            (team("own_d2", "Shield/HoT Support", "HP Shield Tank"), team("own_a2", "Basic DPS", "Speed DPS")),
+            (team("own_d3", "Basic DPS", "Single-Target Burst DPS"), team("own_a3", "Shield/HoT Support", "Basic Support")),
+        ]
+        for defender, attacker in scenarios:
+            with self.subTest(d=defender.team_id, a=attacker.team_id):
+                expected = opcode_reference_row(defender, attacker)
+                actual = direct_numba_row(defender, attacker)
+                self.assertEqual(compare_rows(expected, actual), [])
+
+    def test_10_loop004_formation_order_breaks_same_team_full_tie(self):
+        """LOOP-004 ladder final level (ruled 2026-07-16), hand-derived:
+        defender (Basic DPS back-top rank 6 idx 0, Basic Support middle-top
+        rank 3 idx 1, both Speed 25) - the Support must take tick 1's action
+        (s1 cast), not the list-order DPS."""
+        arrays = combine_team_arrays(
+            numba_team_arrays(team("tie_d", "Basic DPS", "Basic Support")),
+            numba_team_arrays(team("tie_a", "DEF Shield Taunt Tank", "HP Shield Tank")),
+        )
+        result = simulate_numba_battle(*arrays[:2], 1, *arrays[3:])
+        skill_casts = result[5]
+        self.assertEqual(int(skill_casts[1][0]), 1)
+        self.assertEqual(int(skill_casts[0][0]), 0)
+
+
     def test_01_static_registry_defaults_packet_counts_and_schema(self):
         self.assertEqual(ACTIVE_MODULES, [
             "Basic Tank",
@@ -127,21 +177,22 @@ class FastNumbaValidationTests(unittest.TestCase):
             "Basic Support",
             "High-ATK Healer",
             "Shield/HoT Support",
+            "Fast Taunt Tank",
+            "DoT DPS",
         ])
         self.assertIn("Fast Taunt Tank", SKILLSETS)
         self.assertIn("DoT DPS", SKILLSETS)
-        self.assertNotIn("Fast Taunt Tank", ACTIVE_MODULES)
-        self.assertNotIn("DoT DPS", ACTIVE_MODULES)
         self.assertEqual(DEFAULT_WORKERS, 1)
         self.assertEqual(COOLDOWN, 5)
         self.assertTrue(close(BUFF_PCT, 0.15))
         self.assertTrue(close(DOT_MULT, 0.20))
         rows = {row["packet_name"]: row for row in count_rows()}
-        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 81)
-        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 1296)
-        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 7056)
-        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 15876)
-        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 15876)
+        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 121)
+        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 3025)
+        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 27225)
+        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 108900)
+        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 213444)
+        self.assertEqual(rows["pure_duplicate_control_vs_legal_field"]["expected_rows"], 924)
         row = direct_numba_row(team("d", "Basic DPS"), team("a", "Basic Tank"), max_ticks=1)
         self.assertEqual(list(row.keys()), BATTLE_FIELDS)
 
@@ -150,7 +201,7 @@ class FastNumbaValidationTests(unittest.TestCase):
         attacker = team("a", "Basic Tank")
         result = numba_battle_result(defender, attacker, 1)
         metrics = result[4]
-        atk = 40.6627155
+        atk = 67.7711925
         target_def = 13.991471999999998
         expected_eff = max(atk - target_def * 0.5, atk * 0.10)
         self.assertTrue(close(metrics[0, M_HP_DAMAGE_DEALT], expected_eff * 1.7))
@@ -164,8 +215,8 @@ class FastNumbaValidationTests(unittest.TestCase):
             ("hot_and_linked_shield", team("d", "Shield/HoT Support"), team("a", "Basic DPS")),
             ("buff_debuff_expiration", team("d", "Basic Support"), team("a", "Basic Tank")),
             ("speed_accumulator", team("d", "Speed DPS"), team("a", "Basic DPS")),
-            ("dot_inactive_direct", team("d", "DoT DPS"), team("a", "Basic Tank")),
-            ("fast_taunt_inactive_direct", team("d", "Fast Taunt Tank"), team("a", "Basic DPS")),
+            ("dot_active_direct", team("d", "DoT DPS"), team("a", "Basic Tank")),
+            ("fast_taunt_active_direct", team("d", "Fast Taunt Tank"), team("a", "Basic DPS")),
             ("aoe_multi_target", team("d", "Basic DPS", "Speed DPS"), team("a", "Basic Tank", "Basic Support")),
             ("lowest_hp_and_high_atk", team("d", "Single-Target Burst DPS", "Basic DPS"), team("a", "Basic Tank", "High-ATK Healer")),
         ]
@@ -220,9 +271,10 @@ class FastNumbaValidationTests(unittest.TestCase):
             serial = run_packet(serial_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0)
             multi = run_packet(multi_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0)
             fast_unit = run_fast_packet(fast_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0, emit_unit_metrics=True)
-            unit_serial = run_packet(serial_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0, emit_unit_metrics=True)
-            unit_multi = run_packet(multi_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0, emit_unit_metrics=True)
-            sharded_unit = run_packet(sharded_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0, emit_unit_metrics=True, shard_worker_output=True)
+            # F7e made binary the Mode-4 default; these calls assert the CSV path, so they pin csv explicitly.
+            unit_serial = run_packet(serial_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0, emit_unit_metrics=True, unit_metric_format="csv")
+            unit_multi = run_packet(multi_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0, emit_unit_metrics=True, unit_metric_format="csv")
+            sharded_unit = run_packet(sharded_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0, emit_unit_metrics=True, unit_metric_format="csv", shard_worker_output=True)
             binary_unit = run_packet(binary_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0, emit_unit_metrics=True, unit_metric_format="binary")
             binary_sharded_unit = run_packet(binary_sharded_unit_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=11, progress_every=0, emit_unit_metrics=True, unit_metric_format="binary", shard_worker_output=True)
             full_binary = run_packet(full_binary_dir, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0, emit_unit_metrics=True, battle_output_format="binary", unit_metric_format="binary")
@@ -304,16 +356,16 @@ class FastNumbaValidationTests(unittest.TestCase):
                 for line in (sharded_unit_dir / "packet_1v1_flagged_replays.jsonl").read_text().splitlines()
             ]
             self.assertEqual(
-                (serial_dir / "packet_1v1_team_summary.csv").read_bytes(),
-                (multi_dir / "packet_1v1_team_summary.csv").read_bytes(),
+                (serial_dir / "packet_1v1_team_catalog.csv").read_bytes(),
+                (multi_dir / "packet_1v1_team_catalog.csv").read_bytes(),
             )
             self.assertEqual(
                 (serial_dir / "packet_1v1_module_summary.csv").read_bytes(),
                 (multi_dir / "packet_1v1_module_summary.csv").read_bytes(),
             )
 
-        self.assertEqual(serial["rows_written"], 81)
-        self.assertEqual(multi["rows_written"], 81)
+        self.assertEqual(serial["rows_written"], 121)
+        self.assertEqual(multi["rows_written"], 121)
         self.assertFalse(serial_unit_exists)
         self.assertFalse(multi_unit_exists)
         self.assertTrue(unit_serial_exists)
@@ -327,7 +379,7 @@ class FastNumbaValidationTests(unittest.TestCase):
         self.assertTrue(binary_sharded_manifest_exists)
         self.assertTrue(full_binary_battle_manifest_exists)
         self.assertTrue(full_binary_unit_manifest_exists)
-        self.assertEqual(fast_unit["unit_metric_rows_written"], 162)
+        self.assertEqual(fast_unit["unit_metric_rows_written"], 242)
         self.assertEqual(unit_serial["unit_metrics_emitted"], True)
         self.assertEqual(unit_multi["unit_metrics_emitted"], True)
         self.assertEqual(sharded_unit["unit_metrics_emitted"], True)
@@ -338,13 +390,13 @@ class FastNumbaValidationTests(unittest.TestCase):
         self.assertEqual(full_binary["unit_metric_format"], "binary")
         self.assertEqual(sharded_unit["shard_worker_output"], True)
         self.assertEqual(binary_sharded_unit["shard_worker_output"], True)
-        self.assertEqual(unit_serial["unit_metric_rows_written"], 162)
-        self.assertEqual(unit_multi["unit_metric_rows_written"], 162)
-        self.assertEqual(sharded_unit["unit_metric_rows_written"], 162)
-        self.assertEqual(binary_unit["unit_metric_rows_written"], 162)
-        self.assertEqual(binary_sharded_unit["unit_metric_rows_written"], 162)
-        self.assertEqual(full_binary["rows_written"], 81)
-        self.assertEqual(full_binary["unit_metric_rows_written"], 162)
+        self.assertEqual(unit_serial["unit_metric_rows_written"], 242)
+        self.assertEqual(unit_multi["unit_metric_rows_written"], 242)
+        self.assertEqual(sharded_unit["unit_metric_rows_written"], 242)
+        self.assertEqual(binary_unit["unit_metric_rows_written"], 242)
+        self.assertEqual(binary_sharded_unit["unit_metric_rows_written"], 242)
+        self.assertEqual(full_binary["rows_written"], 121)
+        self.assertEqual(full_binary["unit_metric_rows_written"], 242)
         stable_summary_fields = (
             "simulator_core",
             "packet",
@@ -359,9 +411,10 @@ class FastNumbaValidationTests(unittest.TestCase):
             {field: multi[field] for field in stable_summary_fields},
         )
         self.assertEqual(list(serial_rows[0].keys()), BATTLE_FIELDS)
-        self.assertEqual([int(row["battle_index"]) for row in serial_rows], list(range(1, 82)))
-        self.assertEqual([int(row["battle_index"]) for row in multi_rows], list(range(1, 82)))
-        self.assertEqual([int(row["battle_index"]) for row in baseline_rows], list(range(1, 82)))
+        self.assertEqual([int(row["battle_index"]) for row in serial_rows], list(range(1, 122)))
+        self.assertEqual([int(row["battle_index"]) for row in multi_rows], list(range(1, 122)))
+        self.assertEqual([int(row["battle_index"]) for row in baseline_rows], list(range(1, 122)))
+        self.assertEqual(list(baseline_rows[0].keys()), BATTLE_FIELDS)
         self.assertEqual(normalized_rows(serial_rows), normalized_rows(multi_rows))
         self.assertEqual(exact_numeric_rows(serial_rows), exact_numeric_rows(baseline_rows))
         self.assertEqual(serial_replays, multi_replays)
@@ -392,13 +445,13 @@ class FastNumbaValidationTests(unittest.TestCase):
         self.assertEqual(list(unit_serial_rows[0].keys()), UNIT_METRIC_FIELDS)
         self.assertEqual(binary_manifest["fields"], UNIT_METRIC_FIELDS)
         self.assertEqual(binary_manifest["field_count"], len(UNIT_METRIC_FIELDS))
-        self.assertEqual(binary_manifest["row_count"], 162)
+        self.assertEqual(binary_manifest["row_count"], 242)
         self.assertEqual(binary_sharded_manifest["fields"], UNIT_METRIC_FIELDS)
-        self.assertEqual(binary_sharded_manifest["row_count"], 162)
+        self.assertEqual(binary_sharded_manifest["row_count"], 242)
         self.assertEqual(full_binary_battle_manifest["fields"], BATTLE_FIELDS)
-        self.assertEqual(full_binary_battle_manifest["row_count"], 81)
+        self.assertEqual(full_binary_battle_manifest["row_count"], 121)
         self.assertEqual(full_binary_unit_manifest["fields"], UNIT_METRIC_FIELDS)
-        self.assertEqual(full_binary_unit_manifest["row_count"], 162)
+        self.assertEqual(full_binary_unit_manifest["row_count"], 242)
         self.assertEqual(exact_numeric_rows(unit_serial_rows), exact_numeric_rows(fast_unit_rows))
         self.assertEqual(exact_numeric_rows(unit_serial_rows), exact_numeric_rows(unit_multi_rows))
         self.assertEqual(exact_numeric_rows(unit_serial_rows), exact_numeric_rows(sharded_unit_rows))
@@ -438,6 +491,7 @@ class FastNumbaValidationTests(unittest.TestCase):
                 progress_every=0,
                 pseudo_module_count=12,
                 emit_unit_metrics=True,
+                unit_metric_format="csv",
             )
             workers8 = run_packet(
                 workers8_dir,
@@ -448,6 +502,7 @@ class FastNumbaValidationTests(unittest.TestCase):
                 progress_every=0,
                 pseudo_module_count=12,
                 emit_unit_metrics=True,
+                unit_metric_format="csv",
             )
             workers8_sharded = run_packet(
                 workers8_sharded_dir,
@@ -458,6 +513,7 @@ class FastNumbaValidationTests(unittest.TestCase):
                 progress_every=0,
                 pseudo_module_count=12,
                 emit_unit_metrics=True,
+                unit_metric_format="csv",
                 shard_worker_output=True,
             )
             workers4_rows = load_csv_rows(workers4_dir / "packet_1v1_battles.csv")
@@ -508,7 +564,7 @@ class FastNumbaValidationTests(unittest.TestCase):
         `_add_effect` / `_apply_shield` write at the running count with no
         bounds check (njit-compiled code does not bounds-check); before these
         guards the 129th concurrent effect or 65th shield silently corrupted
-        adjacent arrays. Current 9-module content never approaches the caps
+        adjacent arrays. Current 11-module content never approaches the caps
         (combat bytes unchanged - proven by packet byte-diff at guard
         introduction), but future uncapped-stacking hero kits will reach them.
         """
@@ -565,6 +621,230 @@ class FastNumbaValidationTests(unittest.TestCase):
         self.assertEqual(count, MAX_SHIELDS)
         with self.assertRaises(RuntimeError):
             shield_one(count, MAX_SHIELDS)
+
+    def test_09_range_task_enumeration_and_fold_match_batch_path(self):
+        """Range-based team-aggregate task generation (Track A5 / PERF-004)
+        must be a pure re-encoding of the per-battle task stream.
+
+        Proves, on the real 1v1 packet: (a) every NumbaIndexRangeTask slice
+        derives exactly the (defender_idx, attacker_idx, battle_index) triples
+        numba_index_tasks yields at those grid positions, for several chunk
+        sizes including non-divisors and chunk > total; (b) the range worker
+        fold (run_numba_range_task_aggregate) merged across an arbitrary
+        contiguous partition reproduces the batch worker fold
+        (run_numba_index_task_batch_aggregate) over the whole packet
+        byte-for-byte at the finalized-CSV level, including battle and
+        tick-cap counts."""
+        from .fast_numba_runner import (
+            numba_index_range_tasks,
+            numba_index_tasks,
+            run_numba_index_task_batch_aggregate,
+            run_numba_range_task_aggregate,
+        )
+        from .fast_aggregate_validation import render_rows_csv as _render
+
+        packet = "1v1"
+        config_hash = "test09"
+        max_ticks = PARITY_MAX_TICKS
+        all_tasks = list(numba_index_tasks(packet, config_hash, max_ticks=max_ticks))
+        total = len(all_tasks)
+        team_count = int(math.isqrt(total))
+        self.assertEqual(team_count * team_count, total)
+
+        expected_triples = [
+            (t.defender_idx, t.attacker_idx, t.battle_index) for t in all_tasks
+        ]
+        for chunk in (1, 7, 120, 121, 500):
+            derived = []
+            ranges = list(
+                numba_index_range_tasks(packet, config_hash, max_ticks, total, chunk)
+            )
+            self.assertEqual(ranges[0].start_index, 0)
+            self.assertEqual(ranges[-1].end_index, total)
+            for r in ranges:
+                for grid_index in range(r.start_index, r.end_index):
+                    defender_idx, attacker_idx = divmod(grid_index, team_count)
+                    derived.append((defender_idx, attacker_idx, grid_index + 1))
+            self.assertEqual(derived, expected_triples, f"chunk={chunk}")
+
+        batch_agg, batch_battles, batch_tcap = run_numba_index_task_batch_aggregate(
+            all_tasks
+        )
+        merged = None
+        range_battles = 0
+        range_tcap = 0
+        for r in numba_index_range_tasks(packet, config_hash, max_ticks, total, 25):
+            partial, battles, tcap = run_numba_range_task_aggregate(r)
+            range_battles += battles
+            range_tcap += tcap
+            if merged is None:
+                merged = partial
+            else:
+                merged.merge(partial)
+        self.assertEqual(range_battles, batch_battles)
+        self.assertEqual(range_tcap, batch_tcap)
+        self.assertEqual(
+            _render(merged.finalize()), _render(batch_agg.finalize())
+        )
+
+    def test_13_subset_index_enumeration_and_folds_match_references(self):
+        """TARGETED either-side subset wiring (PERF-004 capability-gap closer;
+        Cody rulings 2026-08-03: both target forms, either-side only).
+
+        (a) the production EitherSideIndex agrees with the committed PROTOTYPE
+        (independent second transcription, MOD-020 pattern) over an exhaustive
+        small-universe sweep: EVERY membership mask through 6 teams, positions
+        and split-range reassembly included; (b) on the real 1v1 packet,
+        module- and team-id-driven masks enumerate exactly the naive
+        full-grid-filter oracle; (c) the subset BATCHED kernel fold (+ absorb)
+        reproduces the subset serial fold byte-for-byte at the finalized-CSV
+        level; (d) the ALL-TEAMS mask through the subset batched path
+        reproduces the full-grid batched fold byte-for-byte (degenerate-mask
+        identity)."""
+        from .subset_packet_index import (
+            EitherSideIndex,
+            SubsetSpec,
+            naive_filtered_pairs,
+            resolve_subset_mask,
+        )
+        from .subset_packet_index_prototype import (
+            CanonicalEitherSideIndex as ProtoIndex,
+            split_ranges,
+        )
+        from .fast_numba_runner import (
+            _aggregate_column_split,
+            _merge_partial_bundles,
+            diagnostic_packet_teams,
+            numba_subset_index_tasks,
+            numba_subset_range_tasks,
+            run_numba_index_tasks_aggregate,
+            run_numba_range_task_aggregate_batched,
+            run_numba_subset_range_task_aggregate_batched,
+            NumbaIndexRangeTask,
+        )
+        from .team_aggregate import (
+            TeamAggregator,
+            absorb_numba_cent_partials,
+            absorb_numba_partials,
+        )
+        from .fast_aggregate_validation import render_rows_csv as _render
+
+        # (a) production == prototype, exhaustively through 6 teams.
+        masks_checked = 0
+        for team_count in range(7):
+            for bits in range(1 << team_count):
+                mask = [bool(bits & (1 << i)) for i in range(team_count)]
+                proto = ProtoIndex(mask)
+                prod = EitherSideIndex(np.array(mask, dtype=np.bool_))
+                self.assertEqual(prod.total_rows, proto.total_rows)
+                self.assertEqual(prod.closed_form_total, proto.closed_form_total)
+                expected = [
+                    (p.defender_index, p.attacker_index, p.full_grid_index)
+                    for p in proto.iter_range(0, proto.total_rows)
+                ]
+                self.assertEqual(
+                    list(prod.iter_pairs(0, prod.total_rows)), expected
+                )
+                for parts in range(1, min(team_count + 3, 6)):
+                    rebuilt = []
+                    for start, end in split_ranges(prod.total_rows, parts):
+                        rebuilt.extend(prod.iter_pairs(start, end))
+                    self.assertEqual(rebuilt, expected)
+                masks_checked += 1
+        self.assertEqual(masks_checked, sum(1 << n for n in range(7)))
+
+        # (b) real 1v1: module- and id-driven masks == naive oracle.
+        teams = diagnostic_packet_teams("1v1")
+        by_modules = SubsetSpec.build(modules=(teams[2].modules[0], teams[5].modules[0]))
+        by_ids = SubsetSpec.build(team_ids=(teams[3].team_id, teams[7].team_id))
+        for spec in (by_modules, by_ids):
+            mask, _mods, _ids = resolve_subset_mask(teams, spec)
+            index = EitherSideIndex(mask)
+            derived = [(d, a) for d, a, _f in index.iter_pairs(0, index.total_rows)]
+            self.assertEqual(derived, naive_filtered_pairs(mask))
+            # battle_index preserves the FULL-GRID derivation contract.
+            for d, a, full in index.iter_pairs(0, index.total_rows):
+                self.assertEqual(full, d * len(teams) + a)
+
+        # (c) subset batched kernel fold == subset serial fold, byte-level.
+        def _batched_subset_rows(spec: SubsetSpec, chunk: int):
+            mask, _m, _i = resolve_subset_mask(teams, spec)
+            index = EitherSideIndex(mask)
+            merged_agg = TeamAggregator()
+            merged_bundle = None
+            battles = 0
+            for task in numba_subset_range_tasks(
+                "1v1", "test13", PARITY_MAX_TICKS, index.total_rows, chunk,
+                0, spec.modules, spec.team_ids,
+            ):
+                agg, bundle, task_battles, _tc = (
+                    run_numba_subset_range_task_aggregate_batched(task)
+                )
+                merged_agg.merge(agg)
+                battles += task_battles
+                if merged_bundle is None:
+                    merged_bundle = bundle
+                else:
+                    _merge_partial_bundles(merged_bundle, bundle)
+            int_names, float_names, _ic, _fc, _sc, _uc = _aggregate_column_split()
+            absorb_numba_partials(
+                merged_agg, "1v1", teams, int_names,
+                merged_bundle[0], merged_bundle[1], merged_bundle[2],
+                merged_bundle[3], merged_bundle[4], merged_bundle[5],
+                merged_bundle[6],
+            )
+            absorb_numba_cent_partials(
+                merged_agg, "1v1", teams, float_names,
+                merged_bundle[7], merged_bundle[8], merged_bundle[9],
+                merged_bundle[10], merged_bundle[11], merged_bundle[12],
+                merged_bundle[1],
+            )
+            return battles, _render(merged_agg.finalize())
+
+        spec = by_ids
+        mask, _m, _i = resolve_subset_mask(teams, spec)
+        index = EitherSideIndex(mask)
+        serial_agg, serial_battles, _tcap = run_numba_index_tasks_aggregate(
+            "1v1",
+            numba_subset_index_tasks("1v1", index, "test13", PARITY_MAX_TICKS),
+            workers=1,
+            chunksize=25,
+        )
+        for chunk in (7, 32, 500):
+            batched_battles, batched_rows = _batched_subset_rows(spec, chunk)
+            self.assertEqual(batched_battles, serial_battles)
+            self.assertEqual(batched_battles, index.total_rows)
+            self.assertEqual(batched_rows, _render(serial_agg.finalize()))
+
+        # (d) ALL-TEAMS mask via the subset batched path == full-grid batched.
+        all_spec = SubsetSpec.build(team_ids=tuple(t.team_id for t in teams))
+        total = len(teams) * len(teams)
+        full_agg = TeamAggregator()
+        full_bundle = None
+        for start in range(0, total, 25):
+            end = min(start + 25, total)
+            agg, bundle, _b, _tc = run_numba_range_task_aggregate_batched(
+                NumbaIndexRangeTask("1v1", start, end, "test13", PARITY_MAX_TICKS)
+            )
+            full_agg.merge(agg)
+            if full_bundle is None:
+                full_bundle = bundle
+            else:
+                _merge_partial_bundles(full_bundle, bundle)
+        int_names, float_names, _ic, _fc, _sc, _uc = _aggregate_column_split()
+        absorb_numba_partials(
+            full_agg, "1v1", teams, int_names,
+            full_bundle[0], full_bundle[1], full_bundle[2], full_bundle[3],
+            full_bundle[4], full_bundle[5], full_bundle[6],
+        )
+        absorb_numba_cent_partials(
+            full_agg, "1v1", teams, float_names,
+            full_bundle[7], full_bundle[8], full_bundle[9], full_bundle[10],
+            full_bundle[11], full_bundle[12], full_bundle[1],
+        )
+        all_battles, all_rows = _batched_subset_rows(all_spec, 25)
+        self.assertEqual(all_battles, total)
+        self.assertEqual(all_rows, _render(full_agg.finalize()))
 
 
 def run_validation_report(output_dir: str | Path):

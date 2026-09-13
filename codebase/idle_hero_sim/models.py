@@ -53,6 +53,11 @@ class Effect:
     value_per_tick: float = 0.0
     taunter_id: Optional[str] = None
     pending_remove: bool = False
+    # EFF-016 storage fields (ruled W7, 2026-07-16): cleanse semantics land
+    # with the first cleanse kit; storage exists now so no second schema
+    # change is needed then.
+    can_be_cleansed: bool = True
+    cleanse_category: str = ""
 
 @dataclass
 class ShieldPool:
@@ -93,12 +98,27 @@ class Metrics:
     healing_done: dict[str,float] = field(default_factory=dict)
     overhealing: dict[str,float] = field(default_factory=dict)
     hot_healing: dict[str,float] = field(default_factory=dict)
+    # D6 ruling (2026-07-16): every shield metric is CASTER-credited (the
+    # hero whose skill made the shield), matching heal/damage attribution.
     shield_created: dict[str,float] = field(default_factory=dict)
-    shield_consumed: dict[str,float] = field(default_factory=dict)
+    damage_absorbed_by_shield: dict[str,float] = field(default_factory=dict)
     shield_expired: dict[str,float] = field(default_factory=dict)
     shield_overwritten: dict[str,float] = field(default_factory=dict)
     shield_remaining_end: dict[str,float] = field(default_factory=dict)
-    damage_prevented: dict[str,float] = field(default_factory=dict)
+    # Defender-credited: raw HP-stage damage minus what actually landed
+    # (the defender's DEF stat did the preventing).
+    damage_prevented_by_def: dict[str,float] = field(default_factory=dict)
+    # TGT-017 targeting metrics (all actor-credited).
+    targets_selected: dict[str,int] = field(default_factory=dict)
+    default_target_uses: dict[str,int] = field(default_factory=dict)
+    conditional_target_uses: dict[str,int] = field(default_factory=dict)
+    aoe_target_count: dict[str,int] = field(default_factory=dict)
+    invalid_target_attempts: dict[str,int] = field(default_factory=dict)
+    # TGT-017 forced-targeting accounting (added 2026-07-18 on Cody's ruling,
+    # findings ledger Parts 16b/17): a taunt-forced basic resolves a target via
+    # the FORCED rule, so it counts here and in targets_selected. Before this
+    # the forced trigger site incremented no TGT-017 counter at all.
+    forced_target_uses: dict[str,int] = field(default_factory=dict)
     dot_applications: dict[str,int] = field(default_factory=dict)
     dot_ticks: dict[str,int] = field(default_factory=dict)
     dot_damage: dict[str,float] = field(default_factory=dict)

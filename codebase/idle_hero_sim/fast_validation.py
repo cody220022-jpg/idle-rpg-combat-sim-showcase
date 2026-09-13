@@ -63,14 +63,8 @@ def repo_root() -> Path:
 
 
 def saved_baseline_path(packet: str) -> Path:
-    return (
-        repo_root()
-        / "outputs"
-        / "fast_simulator_v001_full_replacement_gate"
-        / "fast_packet_outputs"
-        / packet
-        / f"packet_{packet}_battles.csv"
-    )
+    """Current, retained public regression fixture."""
+    return Path(__file__).resolve().parents[2] / "tests" / "fixtures" / f"packet_{packet}_ticks1000.csv"
 
 
 def load_baseline_rows(packet: str) -> list[dict[str, str]]:
@@ -82,6 +76,106 @@ def load_baseline_rows(packet: str) -> list[dict[str, str]]:
 
 
 class FastValidationTests(unittest.TestCase):
+    def test_19_loop003_current_speed_layer_returns_base_until_speed_buffs(self):
+        """LOOP-003 read layer (ruled L1): single Speed read point; returns
+        base Speed exactly while no Speed buffs exist."""
+        e = FastBattleEngine([
+            fast_unit_spec(f"U{i}", make_template(m), "A")
+            for i, m in enumerate(list(SKILLSETS.keys())[:5])
+        ])
+        for idx in range(5):
+            self.assertEqual(e.current_speed_idx(idx), e.base_speed[idx])
+
+    def test_18_dmg008_different_skills_shields_coexist_same_skill_overwrites(self):
+        """DMG-008 (ruled 3a/16a, 2026-07-16), hand-derived: different
+        modules' ult shields coexist; same skill re-cast overwrites its own."""
+        e = FastBattleEngine([
+            fast_unit_spec("TANK", make_template("HP Shield Tank"), "A"),
+            fast_unit_spec("SUP", make_template("Shield/HoT Support"), "A", row="middle", lane="top"),
+            fast_unit_spec("ALLY", make_template("Basic Tank"), "A", row="middle", lane="bottom"),
+        ])
+        e.apply_shield(0, 2, "ult", 100.0, None)
+        e.apply_shield(1, 2, "ult", 50.0, None)
+        self.assertEqual(len([s for s in e.shields if s.target == 2]), 2)
+        self.assertEqual(sum(e.metrics.shield_overwritten.values()), 0)
+        e.apply_shield(0, 2, "ult", 80.0, None)
+        shields = [s for s in e.shields if s.target == 2]
+        self.assertEqual(len(shields), 2)
+        # D6: overwrite credits the overwritten shield's caster (the tank).
+        self.assertEqual(e.metrics.shield_overwritten["TANK"], 100.0)
+        self.assertEqual(sorted(s.remaining for s in shields), [50.0, 80.0])
+
+    def test_17_eff013_hot_recalculates_from_current_caster_atk(self):
+        """EFF-013 (ruled D15, 2026-07-16), hand-derived: caster ATK 100,
+        mult 0.5 -> tick 1 heals 50; after +15% ATK buff -> tick 2 heals
+        57.5 exactly."""
+        e = FastBattleEngine([
+            fast_unit_spec("CASTER", custom_template(atk=100), "A"),
+            fast_unit_spec("ALLY", custom_template(hp=1000), "A", row="middle", lane="top"),
+        ])
+        e.hp[1] = 500.0
+        e.add_effect(FastEffect("hot", "s2", 0, 1, 3, 0, value_per_tick=0.5))
+        e.tick = 1
+        e.global_timer_phase()
+        self.assertEqual(e.hp[1], 550.0)
+        e.add_effect(FastEffect("buff", "bs", 0, 0, 5, 1, stat="ATK", pct=0.15))
+        e.tick = 2
+        e.global_timer_phase()
+        self.assertEqual(e.hp[1], 550.0 + 57.5)
+
+    def test_16_loop011_effects_persist_after_caster_death(self):
+        """LOOP-011 (ruled 4a, 2026-07-16), hand-derived: dead caster's
+        HoT (+30), linked HoT (+10), and DoT keep ticking; target-alive is
+        the only gate."""
+        e = FastBattleEngine([
+            fast_unit_spec("CASTER", make_template("Basic Support"), "A", row="middle", lane="top"),
+            fast_unit_spec("ALLY", make_template("Basic Tank"), "A"),
+            fast_unit_spec("ENEMY", make_template("Basic DPS"), "B"),
+        ])
+        e.hp[1] = 100.0
+        e.hp[2] = 500.0
+        e.add_effect(FastEffect("hot", "s2", 0, 1, 3, 0, value_per_tick=0.5))
+        e.add_effect(FastEffect("dot", "s1", 0, 2, 3, 0))
+        e.tick = 5
+        e.apply_shield(0, 1, "ult", 50.0, None, linked_hot=0.2)
+        e.alive[0] = False
+        e.alive_team_counts["A"] -= 1
+        e.tick = 6
+        e.global_timer_phase()
+        atk = make_template("Basic Support").atk
+        self.assertEqual(e.hp[1], (100.0 + atk * 0.5) + atk * 0.2)
+        self.assertLess(e.hp[2], 500.0)
+
+    def test_15_loop008_dead_taunter_taunt_removed_actor_acts_normally(self):
+        """LOOP-008 dead-taunter rule (ported per ruling 14a, 2026-07-16),
+        hand-derived: dead taunter at action time -> taunt removed, cooldowns
+        tick, next available skill casts, no freeze, no wasted action."""
+        e = FastBattleEngine([
+            fast_unit_spec("DEAD_TAUNTER", make_template("DEF Shield Taunt Tank"), "B", row="back", lane="top"),
+            fast_unit_spec("ACTOR", make_template("Basic DPS"), "A"),
+            fast_unit_spec("BYSTANDER", make_template("Basic Tank"), "B", row="middle", lane="top"),
+        ])
+        e.alive[0] = False
+        e.alive_team_counts["B"] -= 1
+        e.add_effect(FastEffect("taunt", "s1", 0, 1, 2, e.tick, taunter=0))
+        e.cooldowns[1]["s1"] = 2
+        e.actor_action_phase(1)
+        self.assertFalse([x for x in e.effects if x.kind == "taunt"])
+        self.assertEqual(e.cooldowns[1]["s1"], 1)
+        self.assertEqual(e.metrics.cooldown_freezes.get("ACTOR", 0), 0)
+        self.assertEqual(e.metrics.skill_casts["ACTOR"]["s2"], 1)
+
+    def test_14_loop004_formation_order_breaks_same_team_full_tie(self):
+        """LOOP-004 ladder final level (ruled 2026-07-16), hand-derived:
+        same-team full tie resolves by formation order, not list order."""
+        fast = FastBattleEngine([
+            fast_unit_spec("A1_DPS", make_template("Basic DPS"), "A", row="back", lane="top"),
+            fast_unit_spec("A2_SUP", make_template("Basic Support"), "A", row="middle", lane="top"),
+            fast_unit_spec("B1_TANK", make_template("DEF Shield Taunt Tank"), "B"),
+        ])
+        self.assertEqual(fast.choose_actor(), 1)
+
+
     def test_01_static_registry_and_defaults(self):
         self.assertEqual(ACTIVE_MODULES, [
             "Basic Tank",
@@ -93,14 +187,15 @@ class FastValidationTests(unittest.TestCase):
             "Basic Support",
             "High-ATK Healer",
             "Shield/HoT Support",
+            "Fast Taunt Tank",
+            "DoT DPS",
         ])
         self.assertEqual(DEFAULT_MAX_TICKS, 500)
         self.assertEqual(PARITY_MAX_TICKS, 1000)
-        self.assertEqual(DEFAULT_WORKERS, 8)
+        # L6 (ruled 2026-07-16, item 12c): workers default 1 everywhere.
+        self.assertEqual(DEFAULT_WORKERS, 1)
         self.assertIn("Fast Taunt Tank", SKILLSETS)
         self.assertIn("DoT DPS", SKILLSETS)
-        self.assertNotIn("Fast Taunt Tank", ACTIVE_MODULES)
-        self.assertNotIn("DoT DPS", ACTIVE_MODULES)
         self.assertEqual(COOLDOWN, 5)
         self.assertTrue(close(BUFF_PCT, 0.15))
         self.assertTrue(close(DOT_MULT, 0.20))
@@ -113,7 +208,8 @@ class FastValidationTests(unittest.TestCase):
 
         e.apply_shield(1, 1, "shield", 80, 5)
         e.apply_damage_multiplier(0, 1, 2.0, "test")
-        self.assertTrue(close(e.metrics.shield_consumed["Tgt"], 80.0))
+        # D6: caster-credited absorption (self-shield -> Tgt cast it).
+        self.assertTrue(close(e.metrics.damage_absorbed_by_shield["Tgt"], 80.0))
         self.assertTrue(close(e.metrics.hp_damage_dealt["Src"], 96.0))
 
         healer_template = custom_template(module="Heal", atk=50)
@@ -142,7 +238,7 @@ class FastValidationTests(unittest.TestCase):
         e.add_effect(FastEffect("dot", "dot", 0, 1, 1, 0))
         e.tick = 1
         e.global_timer_phase()
-        self.assertTrue(close(e.metrics.shield_consumed["Tgt"], 10.0))
+        self.assertTrue(close(e.metrics.damage_absorbed_by_shield["Tgt"], 10.0))
         self.assertTrue(close(e.metrics.hp_damage_dealt["Src"], 7.0))
         self.assertTrue(close(e.hp[1], 993.0))
 
@@ -206,7 +302,7 @@ class FastValidationTests(unittest.TestCase):
             fast_unit_spec("Enemy", custom_template(atk=500), "B"),
         ])
         hot.hp[1] = 900
-        hot.apply_shield(0, 1, "ult", 100, None, linked_hot=20)
+        hot.apply_shield(0, 1, "ult", 100, None, linked_hot=0.2)  # D15: mult; caster ATK 100 -> 20/tick
         hot.tick = 1
         hot.global_timer_phase()
         self.assertTrue(close(hot.hp[1], 920))
@@ -231,12 +327,12 @@ class FastValidationTests(unittest.TestCase):
 
     def test_09_packet_counts_and_output_schema(self):
         rows = {row["packet_name"]: row for row in count_rows()}
-        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 81)
-        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 1296)
-        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 7056)
-        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 15876)
-        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 15876)
-        self.assertEqual(rows["pure_duplicate_control_vs_legal_field"]["expected_rows"], 252)
+        self.assertEqual(rows["1v1_all_vs_all"]["expected_rows"], 121)
+        self.assertEqual(rows["2v2_all_vs_all"]["expected_rows"], 3025)
+        self.assertEqual(rows["3v3_all_vs_all"]["expected_rows"], 27225)
+        self.assertEqual(rows["4v4_all_vs_all"]["expected_rows"], 108900)
+        self.assertEqual(rows["5v5_all_vs_all"]["expected_rows"], 213444)
+        self.assertEqual(rows["pure_duplicate_control_vs_legal_field"]["expected_rows"], 924)
         row = fast_battle_row("schema", 1, legal_teams(1)[0], legal_teams(1)[1], "hash")
         for field in BATTLE_FIELDS:
             self.assertIn(field, row)
@@ -248,8 +344,8 @@ class FastValidationTests(unittest.TestCase):
             parallel = root / "parallel"
             s = run_fast_packet(serial, "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=7, progress_every=0)
             p = run_fast_packet(parallel, "1v1", max_ticks=PARITY_MAX_TICKS, workers=2, batch_size=7, progress_every=0)
-            self.assertEqual(s["rows_written"], 81)
-            self.assertEqual(p["rows_written"], 81)
+            self.assertEqual(s["rows_written"], 121)
+            self.assertEqual(p["rows_written"], 121)
             with (serial / "packet_1v1_battles.csv").open(newline="") as handle:
                 serial_rows = list(csv.DictReader(handle))
             with (parallel / "packet_1v1_battles.csv").open(newline="") as handle:
@@ -262,8 +358,8 @@ class FastValidationTests(unittest.TestCase):
 
     def test_11_saved_baseline_focused_1v1_mechanics(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run_fast_packet(Path(tmp), "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=81, progress_every=0)
-            self.assertEqual(result["rows_written"], 81)
+            result = run_fast_packet(Path(tmp), "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=121, progress_every=0)
+            self.assertEqual(result["rows_written"], 121)
             with (Path(tmp) / "packet_1v1_battles.csv").open(newline="") as handle:
                 current_rows = list(csv.DictReader(handle))
         baseline_by_matchup = {
@@ -285,13 +381,13 @@ class FastValidationTests(unittest.TestCase):
         ignored = {"config_hash"}
         for matchup in scenarios:
             baseline = {key: value for key, value in baseline_by_matchup[matchup].items() if key not in ignored}
-            current = {key: value for key, value in current_by_matchup[matchup].items() if key not in ignored}
+            current = {key: value for key, value in current_by_matchup[matchup].items() if key in baseline}
             self.assertEqual(current, baseline, matchup)
 
     def test_12_saved_baseline_1v1_full_active_matrix(self):
         with tempfile.TemporaryDirectory() as tmp:
-            result = run_fast_packet(Path(tmp), "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=81, progress_every=0)
-            self.assertEqual(result["rows_written"], 81)
+            result = run_fast_packet(Path(tmp), "1v1", max_ticks=PARITY_MAX_TICKS, workers=1, batch_size=121, progress_every=0)
+            self.assertEqual(result["rows_written"], 121)
             with (Path(tmp) / "packet_1v1_battles.csv").open(newline="") as handle:
                 current_rows = list(csv.DictReader(handle))
         baseline_rows = load_baseline_rows("1v1")
@@ -299,7 +395,7 @@ class FastValidationTests(unittest.TestCase):
         mismatches = []
         for baseline, current in zip(baseline_rows, current_rows):
             baseline_cmp = {key: value for key, value in baseline.items() if key not in ignored}
-            current_cmp = {key: value for key, value in current.items() if key not in ignored}
+            current_cmp = {key: value for key, value in current.items() if key in baseline_cmp}
             if baseline_cmp != current_cmp:
                 mismatches.append(current.get("battle_index"))
         self.assertEqual(mismatches, [])

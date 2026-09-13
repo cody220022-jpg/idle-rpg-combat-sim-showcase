@@ -19,8 +19,10 @@ UNIT_STRING_FIELDS = {
     "packet_name",
     "unit_id",
     "side",
+    "team_id",
     "team_role",
     "module",
+    "role",
     "row",
     "lane",
 }
@@ -47,6 +49,7 @@ BATTLE_STRING_FIELDS = {
     "team_b_role_shell",
     "raw_outcome",
     "raw_winner_side",
+    "winner_team_id",
     "arena_outcome",
     "arena_winner_side",
     "config_hash",
@@ -55,6 +58,7 @@ BATTLE_STRING_FIELDS = {
 UNIT_INTEGER_FIELDS = {
     "battle_index",
     "alive_end",
+    "death_tick",
     "actions",
     "basics",
     "forced_basics",
@@ -72,6 +76,18 @@ UNIT_INTEGER_FIELDS = {
     "cc_applications",
     "target_events",
     "unique_targets",
+    # TGT-017 counters (Cody ruling 2026-07-18, findings Part 19). These are
+    # counts and were never declared, so the numba writer rendered them as
+    # '111.0' while the legacy runner rendered '111' - the two engines' CSVs
+    # disagreed. target_events/unique_targets were already here; the five
+    # direct counters and forced_target_uses (added earlier the same day with
+    # the TGT-017 fix) were the gap.
+    "targets_selected",
+    "default_target_uses",
+    "conditional_target_uses",
+    "aoe_target_count",
+    "invalid_target_attempts",
+    "forced_target_uses",
 }
 
 BATTLE_INTEGER_FIELDS = {
@@ -86,6 +102,66 @@ for _prefix in ("team_a", "defender", "team_b", "attacker"):
     for _field in SIDE_METRIC_FIELDS:
         if _field == "death_count" or _field in UNIT_INTEGER_FIELDS:
             BATTLE_INTEGER_FIELDS.add(f"{_prefix}_{_field}")
+
+
+def coerce_battle_row_types(row: dict) -> dict:
+    """Render every battle-row cell by its DECLARED type (Cody ruling
+    2026-07-20, extending the OUT-0038 counts-are-integers ruling to battle
+    rows): declared integers render as int, declared floats as float, so all
+    four runners' battle CSVs agree byte-for-byte.
+
+    The defect this closes on the Python runners: metric accumulators
+    initialise as int 0, so a float column whose value never moved rendered
+    '0' while the numba runner (float64 arrays) rendered '0.0' — legacy was
+    inconsistent with itself, not principled. Row-materialized battle paths
+    only; never called on a hot path.
+    """
+    for field, value in row.items():
+        if field in BATTLE_STRING_FIELDS:
+            continue
+        if field in BATTLE_INTEGER_FIELDS:
+            if isinstance(value, float):
+                row[field] = int(value)
+        elif type(value) is int:  # bool is not int here, and floats stay put
+            row[field] = float(value)
+    return row
+
+
+# Recording-layer precision (Cody ruling 2026-07-21, MODE2_COMPILED_FOLD_
+# DESIGN.md par.7 rider, bundled with the compiled fold): fractional side
+# metrics and team HP are RECORDED to hundredths. Combat internals keep full
+# float64 precision - rounding happens only when a battle's numbers are
+# written down (row builders / values layers), and the aggregates fold the
+# SAME rounded values so files always reconcile. Integer counts unaffected
+# (round(44.0, 2) == 44.0). One authority set so engines cannot drift.
+RECORDED_FLOAT_DECIMALS = 2
+FLOAT_SIDE_METRIC_FIELDS = frozenset(
+    m for m in SIDE_METRIC_FIELDS if f"team_a_{m}" not in BATTLE_INTEGER_FIELDS
+)
+
+
+def rint_hundredths(value):
+    """THE recorded-hundredths algorithm (OUT-004 unified-rounding tweak,
+    Cody ruling 2026-07-23): round-half-even on value*100 via IEEE rint,
+    identical doubles operation at EVERY site - Python recording sites,
+    the export formatter, and the compiled kernel (numba np.rint) - so no
+    two engines or paths can ever split on an exact tie again (the 4v4
+    numpy-vs-CPython tie divergence, institutionalized)."""
+    return float(np.rint(float(value) * 100.0)) / 100.0
+
+
+def round_recorded_metric(value, field):
+    """Round a recorded side-metric value to the ruled precision.
+
+    float(value) FIRST: numpy float64 scalars implement __round__ with
+    numpy's scaling algorithm, which differs from CPython's correctly-rounded
+    round() on tie-adjacent values - the numba engine fed np.float64 here and
+    diverged from the other three engines on exactly one 4v4 value (caught by
+    the four-engine identity comparator at regeneration). Coercing to Python
+    float makes every engine round with the identical algorithm."""
+    if field in FLOAT_SIDE_METRIC_FIELDS and isinstance(value, float):
+        return rint_hundredths(value)
+    return value
 
 
 def table_fields(table_name: str) -> list[str]:
@@ -568,18 +644,20 @@ def load_manifest(input_path: Path) -> tuple[dict, Path]:
 
 
 # Unit-metric numeric columns are stored RAW (no per-cell Python round in the hot
-# path) and quantized to 6 dp once here at export, byte-identical to the canonical
-# round(float(v),6) CSV path. Battle metric totals are full-precision and must NOT
-# be rounded. OUT-013/OUT-018.
-UNIT_SIX_DP_FLOAT_FIELDS = frozenset({"hp_end", "max_hp", *EXPORTED_METRIC_FIELDS})
+# path) and quantized to RECORDED HUNDREDTHS once here at export via the unified
+# rint_hundredths algorithm (Cody rulings 2026-07-23: unit metrics to hundredths +
+# one tie-safe rounding algorithm everywhere), byte-identical to the canonical
+# row-path recording. Battle metric totals arrive already recorded and must NOT
+# be re-rounded. OUT-013/OUT-018.
+UNIT_RECORDED_FLOAT_FIELDS = frozenset({"hp_end", "max_hp", *EXPORTED_METRIC_FIELDS})
 
 
 def _format_value(field: str, value) -> str:
     if isinstance(value, np.integer):
         return str(int(value))
     if isinstance(value, np.floating):
-        if field in UNIT_SIX_DP_FLOAT_FIELDS:
-            return repr(round(float(value), 6))
+        if field in UNIT_RECORDED_FLOAT_FIELDS:
+            return repr(rint_hundredths(value))
         return repr(float(value))
     if field in UNIT_STRING_FIELDS or field in BATTLE_STRING_FIELDS:
         return str(value)

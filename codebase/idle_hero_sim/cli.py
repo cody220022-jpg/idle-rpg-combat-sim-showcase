@@ -19,7 +19,7 @@ before every run anyway).
 THE MODES (sub-commands)
 ------------------------
   ihbsim screening       broad screening throughput (real packet or pseudo benchmark)
-  ihbsim team-aggregate  diagnostic team-aggregate 210-column CSV
+  ihbsim team-aggregate  diagnostic team-aggregate 238-column CSV
   ihbsim per-battle      diagnostic per-battle compact rows
   ihbsim unit-metrics    diagnostic per-unit metrics
 
@@ -130,6 +130,12 @@ def build_team_aggregate(args: argparse.Namespace) -> tuple[str, list[str]]:
     argv += _maybe_max_rows(args, "--max-rows")
     if args.flags:
         argv += ["--emit-aggregate-flags"]
+    if args.subset_modules:
+        argv += ["--subset-modules", args.subset_modules]
+    if args.subset_teams:
+        argv += ["--subset-teams", args.subset_teams]
+    if args.subset_teams_file:
+        argv += ["--subset-teams-file", args.subset_teams_file]
     return NUMBA_RUNNER, argv
 
 
@@ -466,7 +472,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ta = sub.add_parser(
         "team-aggregate",
         parents=[parent],
-        help="diagnostic team-aggregate 210-column CSV",
+        help="diagnostic team-aggregate 238-column CSV",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description="Diagnostic team-aggregate mode (writes packet_<size>_team_aggregate.csv).",
     )
@@ -475,6 +481,26 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Also write the opt-in Layer-3 aggregate flag CSVs "
         "(--emit-aggregate-flags). Evidence markers only.",
+    )
+    p_ta.add_argument(
+        "--subset-modules",
+        default="",
+        help="TARGETED either-side subset by module name(s), comma-separated "
+        "(PERF-004 subset wiring): only battles where either side contains a "
+        "named module.",
+    )
+    p_ta.add_argument(
+        "--subset-teams",
+        default="",
+        help="TARGETED either-side subset by canonical team id(s), "
+        "comma-separated (e.g. 5v5_T0087) — the Mode-1 screening hand-off. "
+        "Combinable with --subset-modules (union).",
+    )
+    p_ta.add_argument(
+        "--subset-teams-file",
+        default="",
+        help="File of team ids, one per line ('#' comments ignored). Merged "
+        "with --subset-teams.",
     )
 
     # per-battle

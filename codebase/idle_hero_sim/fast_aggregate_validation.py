@@ -284,14 +284,8 @@ def repo_root() -> Path:
 
 
 def baseline_path(packet: str) -> Path:
-    return (
-        repo_root()
-        / "outputs"
-        / "fast_simulator_v001_full_replacement_gate"
-        / "fast_packet_outputs"
-        / packet
-        / f"packet_{packet}_battles.csv"
-    )
+    """Current, retained public regression fixture."""
+    return Path(__file__).resolve().parents[2] / "tests" / "fixtures" / f"packet_{packet}_ticks500.csv"
 
 
 def load_compact_rows(packet: str) -> list[dict[str, str]]:
@@ -299,7 +293,34 @@ def load_compact_rows(packet: str) -> list[dict[str, str]]:
     if not path.exists():
         raise FileNotFoundError(f"Missing compact baseline CSV: {path}")
     with path.open(newline="") as handle:
-        return list(csv.DictReader(handle))
+        rows = list(csv.DictReader(handle))
+    # TRANSITION SHIM (D6 schema v2, 2026-07-16; removed at the item-13
+    # re-anchoring): committed fixture CSVs keep pre-D6 columns. Side-level
+    # shield absorption maps 1:1 onto damage_absorbed_by_shield; the retired
+    # duplicate is dropped; columns new in schema v2 are zero-filled (the
+    # oracle and the aggregator read the same input, so equality is intact).
+    translated = []
+    for row in rows:
+        out = {}
+        for key, value in row.items():
+            if key.endswith("_shield_consumed"):
+                out[key.replace("_shield_consumed", "_damage_absorbed_by_shield")] = value
+            elif key.endswith("_damage_prevented"):
+                continue
+            else:
+                out[key] = value
+        for prefix in ("team_a", "team_b"):
+            for metric in SIDE_METRIC_FIELDS:
+                out.setdefault(f"{prefix}_{metric}", "0")
+        # Schema v2 base columns (F7d): winner id derives exactly from stored
+        # outcome + ids; HP percentages are not derivable from stored rows and
+        # zero-fill (the aggregator does not consume them).
+        winner_side = out.get("raw_winner_side", "")
+        out.setdefault("winner_team_id", out.get("team_a_id", "") if winner_side == "A" else out.get("team_b_id", "") if winner_side == "B" else "")
+        out.setdefault("team_a_hp_remaining_pct", "0")
+        out.setdefault("team_b_hp_remaining_pct", "0")
+        translated.append(out)
+    return translated
 
 
 def zero_battle_row(**overrides) -> dict:
@@ -319,6 +340,7 @@ def zero_battle_row(**overrides) -> dict:
         "team_b_role_shell",
         "raw_outcome",
         "raw_winner_side",
+        "winner_team_id",
         "config_hash",
     }
     row = {field: ("" if field in string_fields else "0") for field in BATTLE_FIELDS}
@@ -390,9 +412,13 @@ class AggregateValidationTests(unittest.TestCase):
             "duplicate column in TEAM_AGGREGATE_FIELDS",
         )
         self.assertEqual(TEAM_AGGREGATE_FIELDS[:4], list(_IDENTITY_FIELDS))
-        # 4 identity + 18 overall + 2*18 slot outcomes + 2*(32*2 + 1*2 + 1) metric
-        #   + 2*9 efficiency = 210
-        self.assertEqual(len(TEAM_AGGREGATE_FIELDS), 210)
+        # 4 identity + 18 overall + 2*18 slot outcomes + 2*(39*2 + 1*2 + 1) metric
+        #   + 2*9 efficiency = 238 (schema v2, D6 ruling 2026-07-16: +6 side
+        #   metrics = +24 columns over the historical 210; then TGT-017
+        #   forced_target_uses, Cody ruling 2026-07-18, +1 side metric = +4
+        #   columns because _slot_metric_fields emits _sum and _avg per metric
+        #   for each of team_a and team_b).
+        self.assertEqual(len(TEAM_AGGREGATE_FIELDS), 238)
 
     def test_02_emitted_keys_exactly_match_schema(self):
         produced = aggregate_teams(load_compact_rows("1v1"))
@@ -407,7 +433,7 @@ class AggregateValidationTests(unittest.TestCase):
         produced = aggregate_teams(rows)
         oracle = independent_aggregate(rows)
         # 1v1 all-vs-all over the 9 active modules => 9 distinct teams.
-        self.assertEqual(len(produced), 9)
+        self.assertEqual(len(produced), 11)
         self.assert_rows_match(produced, oracle, "1v1")
 
     def test_04_aggregate_equals_independent_regroup_2v2(self):
@@ -415,7 +441,7 @@ class AggregateValidationTests(unittest.TestCase):
         produced = aggregate_teams(rows)
         oracle = independent_aggregate(rows)
         # 2v2 legal teams => 36 distinct teams.
-        self.assertEqual(len(produced), 36)
+        self.assertEqual(len(produced), 55)
         self.assert_rows_match(produced, oracle, "2v2")
 
     # -- order independence -------------------------------------------------

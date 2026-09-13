@@ -24,7 +24,7 @@ Opt-in Layer-3 flag emission (`--emit-aggregate-flags`, off by default):
   `packet_<size>_team_diagnostic_followups.csv`, and those are BYTE-IDENTICAL to
   the pure `flag_team_aggregate()` layer applied to the runner's own finalized
   aggregate rows (no reordering / post-processing / column drift). 1v1 and 2v2.
-* Aggregate invariance - the 210-column `packet_<size>_team_aggregate.csv` is
+* Aggregate invariance - the 238-column `packet_<size>_team_aggregate.csv` is
   byte-identical with and without `--emit-aggregate-flags`. 1v1 and 2v2.
 * Opt-in only - without `--emit-aggregate-flags` the two flag files are absent
   and the summary advertises aggregate_flags_emitted=False; passing
@@ -74,9 +74,9 @@ from .team_aggregate_flags import (
 
 _IDENTITY_FIELDS = ("packet_name", "team_id", "team_modules", "team_role_shell")
 
-# 1v1 all-vs-all over the 9 active modules => 9 teams; 2v2 legal teams => 36.
-_EXPECTED_TEAMS = {"1v1": 9, "2v2": 36}
-_EXPECTED_BATTLES = {"1v1": 81, "2v2": 1296}
+# 1v1 all-vs-all over the 11 active modules => 11 teams; 2v2 legal teams => 55.
+_EXPECTED_TEAMS = {"1v1": 11, "2v2": 55}
+_EXPECTED_BATTLES = {"1v1": 121, "2v2": 3025}
 
 
 def load_csv_rows(path: Path) -> list[dict[str, str]]:
@@ -179,7 +179,7 @@ class FastNumbaTeamAggregateValidationTests(unittest.TestCase):
             )
             present = {
                 "team_aggregate": (aggregate_dir / f"packet_{packet}_team_aggregate.csv").exists(),
-                "team_summary": (aggregate_dir / f"packet_{packet}_team_summary.csv").exists(),
+                "team_catalog": (aggregate_dir / f"packet_{packet}_team_catalog.csv").exists(),  # A3 rename (12c)
                 "module_summary": (aggregate_dir / f"packet_{packet}_module_summary.csv").exists(),
                 "run_summary": (aggregate_dir / f"packet_{packet}_run_summary.json").exists(),
             }
@@ -297,7 +297,7 @@ class FastNumbaTeamAggregateValidationTests(unittest.TestCase):
                 self.assertEqual(csv.DictReader(handle).fieldnames, FOLLOWUP_FIELDS, "followups header")
 
     def test_08_aggregate_csv_unchanged_with_and_without_flags(self):
-        """The 210-column aggregate CSV must be byte-identical whether or not the
+        """The 238-column aggregate CSV must be byte-identical whether or not the
         opt-in flag files are emitted; the flag files appear only with the opt-in."""
         for packet in ("1v1", "2v2"):
             with self.subTest(packet=packet):

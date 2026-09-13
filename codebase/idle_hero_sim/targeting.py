@@ -34,7 +34,7 @@ def default_target(actor: Unit, units: list[Unit]) -> list[Unit]:
                 return [lane_targets[0]]
     return []
 
-def select_targets(actor: Unit, units: list[Unit], rule: str, include_self=True, current_atk_func: Callable[[Unit], float] | None = None) -> list[Unit]:
+def select_targets(actor: Unit, units: list[Unit], rule: str, include_self=True, current_atk_func: Callable[[Unit], float] | None = None, current_speed_func: Callable[[Unit], float] | None = None) -> list[Unit]:
     enemies = enemies_of(actor, units)
     allies = allies_of(actor, units, include_self=include_self)
     if rule == 'default':
@@ -47,7 +47,10 @@ def select_targets(actor: Unit, units: list[Unit], rule: str, include_self=True,
         atk_value = current_atk_func or (lambda u: u.base_atk)
         return sorted(enemies, key=lambda u: (-atk_value(u), ROW_RANK[u.pos.row], LANE_RANK[u.pos.lane]))[:1]
     if rule == 'highest_speed_enemy':
-        return sorted(enemies, key=lambda u: (-u.speed, ROW_RANK[u.pos.row], LANE_RANK[u.pos.lane]))[:1]
+        # LOOP-003 read layer (L1): current Speed via the engine resolver;
+        # falls back to base speed for direct helper calls.
+        speed_value = current_speed_func or (lambda u: u.speed)
+        return sorted(enemies, key=lambda u: (-speed_value(u), ROW_RANK[u.pos.row], LANE_RANK[u.pos.lane]))[:1]
     if rule == 'lowest_hp_enemy':
         return sorted(enemies, key=lambda u: (hp_pct(u), ROW_RANK[u.pos.row], LANE_RANK[u.pos.lane]))[:1]
     if rule == 'lowest_hp_ally':
