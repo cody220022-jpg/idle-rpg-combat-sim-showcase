@@ -14,4 +14,4 @@ The three larger packets were bounded to 200 rows; 1v1 and 2v2 were complete. Al
 
 The reference export does not include the current fast indexed, opcode or native production kernels. The original public snapshot remains separately labeled as historical.
 
-Retained fixture SHA-256: `2bcbc713164b6a996192e58408a693e4a1fd5fc74d7d5ab27552fa99f7e51e49`.
+Fixture SHA-256: Git-stored LF blob `8b6ae8c094ee9260662d8bf68a6f110eacd59182c1b0aa36459a1105c6d81e8e`; Windows CRLF generation `2bcbc713164b6a996192e58408a693e4a1fd5fc74d7d5ab27552fa99f7e51e49`. The public receipt test compares CSV line contents to tolerate platform line endings.
