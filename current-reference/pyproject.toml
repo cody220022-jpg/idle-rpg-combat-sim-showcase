@@ -4,13 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "idle-hero-sim-current-reference"
-version = "0.1.0"
-description = "Current generic fixture reference combat engine"
+version = "0.2.0"
+description = "Current generic fixture simulator with reference, indexed, opcode and compiled paths"
 requires-python = ">=3.9,<3.13"
 dependencies = ["numba==0.60.0", "numpy==2.0.2"]
 
 [project.scripts]
 ihbsim-reference = "idle_hero_sim.packet_runner:main"
+ihbsim-current = "idle_hero_sim.generic_cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "codebase"}
